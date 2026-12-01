@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"unicode"
 
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/llmtool"
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/userctx"
@@ -16,8 +15,13 @@ const VideoTool = "generate_video"
 
 const maxVideoPromptRunes = 2000
 
-// videoIntent menandai pesan yang meminta video.
-var videoIntent = []string{"video", "animasi", "animate", "animation", "klip", "clip", "veo", "film"}
+// videoIntent menandai pesan yang meminta video, termasuk salah ketik
+// ("vidio", "vedeo", "animsi").
+var videoIntent = llmtool.Intent{
+	Words:    []string{"vid", "klip", "clip", "veo", "film", "reels", "reel"},
+	Prefixes: []string{"video", "vidio", "animasi", "animate", "animation", "klip", "clip", "film"},
+	Fuzzy:    []string{"video", "animasi", "animation"},
+}
 
 func videoToolSpec() json.RawMessage {
 	return llmtool.Function(VideoTool,
@@ -43,18 +47,7 @@ func (s *Service) Select(ctx context.Context, query string) []llmtool.Spec {
 	return []llmtool.Spec{{Name: VideoTool, Source: "akun-ai", Definition: s.videoSpec}}
 }
 
-func hasVideoIntent(text string) bool {
-	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		for _, p := range videoIntent {
-			if strings.HasPrefix(w, p) {
-				return true
-			}
-		}
-	}
-	return false
-}
+func hasVideoIntent(text string) bool { return videoIntent.Match(text) }
 
 // Has melaporkan apakah tool ini milik pembuat video.
 func (s *Service) Has(_ context.Context, name string) bool { return s.Enabled() && name == VideoTool }

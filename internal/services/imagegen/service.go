@@ -23,7 +23,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -40,16 +39,20 @@ const ToolName = "generate_image"
 
 const maxPromptRunes = 4000
 
-// intentWords dan intentPrefixes menandai pesan yang meminta gambar.
-var intentWords = map[string]bool{
-	"image": true, "images": true, "picture": true, "foto": true, "photo": true,
-	"logo": true, "ikon": true, "icon": true, "wallpaper": true, "avatar": true,
-	"banner": true, "poster": true, "thumbnail": true, "sketsa": true, "sketch": true,
-	"draw": true, "drawing": true, "render": true, "artwork": true, "karikatur": true,
-	"maskot": true, "mascot": true, "stiker": true, "sticker": true, "kartun": true,
-	"visual": true, "lukisan": true,
+// imageIntent menandai pesan yang meminta gambar, termasuk salah ketik
+// ("ambar", "gamabr", "gmbr") dan kata yang umum dipakai pelaku usaha
+// (desain, flyer, brosur, spanduk).
+var imageIntent = llmtool.Intent{
+	Words: []string{
+		"image", "images", "img", "pic", "pict", "picture", "foto", "photo", "gbr", "gmbr", "gmb",
+		"logo", "ikon", "icon", "wallpaper", "avatar", "banner", "poster", "thumbnail", "sketsa", "sketch",
+		"draw", "drawing", "render", "artwork", "karikatur", "maskot", "mascot", "stiker", "sticker", "kartun",
+		"visual", "lukisan", "desain", "design", "flyer", "flayer", "brosur", "brochure", "pamflet", "spanduk",
+		"baliho", "infografis", "infographic", "mockup",
+	},
+	Prefixes: []string{"gambar", "ilustrasi", "lukis", "illustrat", "desain", "design"},
+	Fuzzy:    []string{"gambar", "poster", "banner", "desain", "design", "image", "picture", "ilustrasi", "brosur", "flyer", "spanduk", "stiker", "sticker"},
 }
-var intentPrefixes = []string{"gambar", "ilustrasi", "lukis", "illustrat"}
 
 // Generator membuat gambar dan mendaftar model gambar akun user;
 // clients.ImageClient memenuhinya.
@@ -328,19 +331,4 @@ func (s *Service) FilePath(name string) (string, bool) {
 }
 
 // hasImageIntent melaporkan apakah pesan tampak meminta atau membahas gambar.
-func hasImageIntent(text string) bool {
-	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-	for _, w := range words {
-		if intentWords[w] {
-			return true
-		}
-		for _, p := range intentPrefixes {
-			if strings.HasPrefix(w, p) {
-				return true
-			}
-		}
-	}
-	return false
-}
+func hasImageIntent(text string) bool { return imageIntent.Match(text) }
