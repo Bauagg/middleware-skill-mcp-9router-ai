@@ -257,3 +257,37 @@ func (r *Repository) Discard(backup string) {
 		_ = os.RemoveAll(backup)
 	}
 }
+
+// ownerFile mencatat user_id pembuat skill di dalam foldernya. Berawalan "."
+// jadi tidak ikut dihitung, diekspor, atau dibaca loader skill.
+const ownerFile = ".owner"
+
+// Owner mengembalikan user_id pemilik skill ("" bila tidak tercatat, mis.
+// skill lama atau yang dipasang langsung di server: hanya admin yang boleh
+// mengubahnya).
+func (r *Repository) Owner(name string) string {
+	data, err := os.ReadFile(filepath.Join(r.root, name, ownerFile))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// StageOwner mencatat pemilik di folder staging sebelum dipasang lewat Swap.
+func (r *Repository) StageOwner(staged, owner string) error {
+	if owner == "" {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(staged, ownerFile), []byte(owner+"\n"), 0o644)
+}
+
+// Trash memindahkan skill ke .trash/<nama>-<waktu> (tidak dihapus permanen),
+// supaya skill yang terhapus tidak sengaja masih bisa dikembalikan dari server.
+func (r *Repository) Trash(name string) error {
+	dir := filepath.Join(r.root, ".trash")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.Rename(filepath.Join(r.root, name),
+		filepath.Join(dir, fmt.Sprintf("%s-%s", name, time.Now().Format("20060102-150405.000000000"))))
+}

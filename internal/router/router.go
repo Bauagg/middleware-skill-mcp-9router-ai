@@ -26,6 +26,7 @@ import (
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/jwtauth"
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/secretbox"
 	"github.com/Bauagg/middleware-skill-ai/internal/services/aiaccount"
+	"github.com/Bauagg/middleware-skill-ai/internal/services/apikey"
 	"github.com/Bauagg/middleware-skill-ai/internal/services/auth"
 	"github.com/Bauagg/middleware-skill-ai/internal/services/contextpack"
 	"github.com/Bauagg/middleware-skill-ai/internal/services/eval"
@@ -47,13 +48,13 @@ import (
 //
 // Fungsi yang dikembalikan dipanggil saat server dimatikan, setelah request
 // terakhir selesai: menulis sisa log pemakaian ke database.
-func Register(r *gin.Engine, db *gorm.DB, cfg *config.Config, tokens *jwtauth.Issuer) (shutdown func(ctx context.Context)) {
+func Register(r *gin.Engine, db *gorm.DB, cfg *config.Config, tokens *jwtauth.Issuer, userKeys *apikey.Service) (shutdown func(ctx context.Context)) {
 	// tabel transaksi dibuat/diperbarui otomatis saat start
 	if err := database.Migrate(db,
 		&usagelog.UsageLog{}, &eval.EvalRun{},
 		&contextpack.ContextPack{}, &memorynote.MemoryNote{},
 		&mcp.Credential{}, &mcp.UserServer{}, &imagegen.GeneratedImage{},
-		&auth.User{}, &mcpinstall.Install{}, &mcpinstall.Instance{},
+		&auth.User{}, &apikey.APIKey{}, &mcpinstall.Install{}, &mcpinstall.Instance{},
 		&aiaccount.Provider{}, &aiaccount.Account{}, &aiaccount.GeneratedVideo{},
 	); err != nil {
 		logger.Fatal("migrasi database gagal", zap.Error(err))
@@ -84,6 +85,8 @@ func Register(r *gin.Engine, db *gorm.DB, cfg *config.Config, tokens *jwtauth.Is
 	}
 	adminCancel()
 	auth.RegisterRoutes(api.Group("/auth"), auth.NewController(authService))
+	// secret key user untuk aplikasi lain (halaman Profil)
+	apikey.RegisterRoutes(api.Group("/api-keys"), apikey.NewController(userKeys))
 	api.GET("/ping", func(c *gin.Context) {
 		c.JSON(200, gin.H{"message": "pong"})
 	})

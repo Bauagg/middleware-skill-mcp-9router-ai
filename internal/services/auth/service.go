@@ -8,6 +8,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 
 	"go.uber.org/zap"
@@ -139,6 +140,34 @@ func (s *Service) EnsureAdmin(ctx context.Context, email, password string) error
 	}
 	logger.Info("akun dinaikkan menjadi admin", zap.String("email", email))
 	return s.repo.SetRole(ctx, row.ID, userctx.RoleAdmin)
+}
+
+// uuidRe mengenali id m_users; nilai lain tidak boleh dibandingkan ke kolom
+// uuid (Postgres menolaknya dengan error, bukan "tidak ditemukan").
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// Lookup mencari akun dari isi header X-User-Id aplikasi pihak ketiga: id
+// akun atau email-nya. Mengembalikan id akun, atau "" bila belum terdaftar.
+func (s *Service) Lookup(ctx context.Context, ref string) (string, error) {
+	var (
+		row *User
+		err error
+	)
+	switch ref = strings.TrimSpace(ref); {
+	case uuidRe.MatchString(ref):
+		row, err = s.repo.ByID(ctx, strings.ToLower(ref))
+	case strings.Contains(ref, "@"):
+		row, err = s.repo.ByEmail(ctx, normalizeEmail(ref))
+	default:
+		return "", nil
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return row.ID, nil
 }
 
 func (s *Service) issue(row *User) (*AuthResult, error) {

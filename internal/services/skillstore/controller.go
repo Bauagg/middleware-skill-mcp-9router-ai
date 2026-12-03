@@ -2,6 +2,7 @@ package skillstore
 
 import (
 	"archive/zip"
+	"context"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/apperror"
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/modelbudget"
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/response"
+	"github.com/Bauagg/middleware-skill-ai/internal/pkg/userctx"
 )
 
 // Controller menangani request HTTP untuk skill.
@@ -68,9 +70,20 @@ func (h *Controller) Preview(c *gin.Context) {
 	response.Success(c, PreviewResult{Name: name, Budget: budget, Rendered: *rendered}, "Berhasil menyiapkan preview skill")
 }
 
+// userCtx mengembalikan context request yang membawa user_id bila ada (dari
+// token login atau header X-User-Id). Daftar dan upload skill tetap bisa
+// dipakai tanpa user_id; skill tanpa pemilik hanya bisa diubah admin.
+func userCtx(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	if id := userctx.Resolve(c); userctx.From(ctx) == "" && userctx.Valid(id) {
+		ctx = userctx.With(ctx, id)
+	}
+	return ctx
+}
+
 // List menangani GET /api/skills: daftar skill yang terpasang.
 func (h *Controller) List(c *gin.Context) {
-	skills, err := h.service.List()
+	skills, err := h.service.List(userCtx(c))
 	if err != nil {
 		apperror.Handle(c, err)
 		return
@@ -131,13 +144,23 @@ func (h *Controller) Upload(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.Upload(zr, UploadInput{Overwrite: overwrite})
+	result, err := h.service.Upload(userCtx(c), zr, UploadInput{Overwrite: overwrite})
 	if err != nil {
 		apperror.Handle(c, err)
 		return
 	}
 
 	response.Created(c, result, "Skill berhasil diupload")
+}
+
+// Delete menangani DELETE /api/skills/:name. Admin boleh menghapus skill
+// siapa pun, user biasa hanya skill miliknya.
+func (h *Controller) Delete(c *gin.Context) {
+	if err := h.service.Delete(c.Request.Context(), c.Param("name")); err != nil {
+		apperror.Handle(c, err)
+		return
+	}
+	response.Success(c, nil, "Skill dihapus")
 }
 
 // Export menangani GET /api/skills/export?names=a,b : zip berisi skill yang

@@ -33,6 +33,14 @@ type SkillDetail struct {
 	HasShort    bool      `json:"has_short"`
 	SizeBytes   int64     `json:"size_bytes"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	// Owner adalah user_id pembuat skill, hanya diisi untuk admin ("" = tidak
+	// tercatat, mis. skill lama atau yang dipasang langsung di server).
+	Owner string `json:"owner,omitempty"`
+	// Mine true bila skill dibuat oleh user yang meminta daftar.
+	Mine bool `json:"mine"`
+	// CanDelete true bila user yang meminta daftar boleh menghapusnya:
+	// admin untuk semua skill, user biasa hanya skill miliknya.
+	CanDelete bool `json:"can_delete"`
 	// Error terisi bila folder ada tetapi SKILL.md-nya tidak bisa dipakai
 	// (hilang atau frontmatter rusak), supaya skill bermasalah tetap kelihatan.
 	Error string `json:"error,omitempty"`

@@ -23,6 +23,8 @@ import (
 	"github.com/Bauagg/middleware-skill-ai/internal/middleware"
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/jwtauth"
 	"github.com/Bauagg/middleware-skill-ai/internal/router"
+	"github.com/Bauagg/middleware-skill-ai/internal/services/apikey"
+	"github.com/Bauagg/middleware-skill-ai/internal/services/auth"
 )
 
 // shutdownTimeout adalah batas waktu menunggu request yang sedang berjalan
@@ -80,7 +82,10 @@ func main() {
 
 	r := gin.New()
 	// Auth setelah CORS: preflight OPTIONS dijawab CORS tanpa butuh key/token
-	r.Use(middleware.Recovery(), middleware.HTTPLogger(), middleware.CORS(), middleware.Auth(cfg.App.APIKeys, tokens))
+	// secret key user (halaman Profil): dipakai middleware Auth dan endpoint /api/api-keys
+	userKeys := apikey.NewService(apikey.NewRepository(db))
+	r.Use(middleware.Recovery(), middleware.HTTPLogger(), middleware.CORS(), middleware.Auth(cfg.App.APIKeys, tokens,
+		auth.NewService(auth.NewRepository(db), tokens).Lookup, userKeys.Resolve))
 
 	r.GET("/", func(c *gin.Context) {
 		c.JSON(200, gin.H{"message": "Server is running"})
@@ -89,7 +94,7 @@ func main() {
 		c.JSON(200, gin.H{"status": "ok"})
 	})
 
-	cleanup := router.Register(r, db, cfg, tokens)
+	cleanup := router.Register(r, db, cfg, tokens, userKeys)
 
 	// http.Server (bukan r.Run) supaya bisa dimatikan dengan rapi: saat
 	// SIGTERM (docker stop / deploy ulang), request baru ditolak, request yang

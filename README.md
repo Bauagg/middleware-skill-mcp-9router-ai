@@ -10,7 +10,8 @@ Ada **dua cara masuk**, keduanya bisa dipakai bersamaan:
 
 | Cara | Untuk | Header | `user_id` | Role |
 |---|---|---|---|---|
-| Aplikasi pihak ketiga | aplikasi yang sudah punya user sendiri (mis. Luma) | `X-API-Key` (dari `API_KEYS`) + `X-User-Id` | isi `X-User-Id` | selalu `user` |
+| Secret key user | aplikasi lain yang dipakai satu user (key dibuat user di halaman Profil) | `X-API-Key: msk_...` atau `Authorization: Bearer msk_...` | pemilik key | selalu `user` |
+| Aplikasi pihak ketiga | aplikasi yang memakai middleware untuk usernya (mis. Luma) | `X-API-Key` (dari `API_KEYS`) + `X-User-Id` (id akun atau email user yang **sudah terdaftar** di middleware; belum terdaftar = 403) | `id` akun di `m_users` | selalu `user` |
 | Akun middleware | user yang register/login di middleware (web middleware AI) | `Authorization: Bearer <access_token>` | `id` di `m_users` (header `X-User-Id` diabaikan) | `user` atau `admin` |
 
 Chat (`/v1/*`) juga wajib membawa **9Router milik user**: `X-Router-URL` (alamat, 400 bila tidak ada), `X-Router-Key` (key, 401 bila tidak ada), dan field `model` (400 bila tidak ada). Middleware **tidak punya** alamat, key, atau model 9Router sendiri di `.env`.
@@ -51,6 +52,7 @@ middleware-skill-ai/
 │   ├── router/router.go          # Wiring terpusat semua service dan route
 │   ├── services/                 # satu folder per domain (controller, service, repository, route, dto, model)
 │   │   ├── auth/                 # register, login, refresh token, akun admin dari .env (m_users)
+│   │   ├── apikey/               # secret key user (msk_...) dari halaman Profil untuk aplikasi lain (m_api_keys)
 │   │   ├── skillstore/           # upload, daftar, export, Render skill; tool create_skill & import_skills_from_github
 │   │   ├── skillindex/           # index skill di memori, pemilih skill (BM25), skill aktif percakapan, watcher
 │   │   ├── skillcache/           # cache Redis: skill aktif per percakapan + hasil seleksi
@@ -163,6 +165,7 @@ Semua `/api/*` data per user butuh identitas (token login, atau `X-API-Key` + `X
 | GET | `/api/auth/me` | Akun yang sedang login (butuh access token) |
 | GET | `/api/skills` | Daftar skill yang terpasang |
 | POST | `/api/skills/upload` | Upload skill dalam bentuk zip |
+| DELETE | `/api/skills/:name` | Hapus skill (admin: semua skill, user: hanya miliknya); dipindah ke `skills/.trash/` |
 | GET | `/api/skills/export?names=a,b` | Download zip skill yang terpasang (tanpa `names` = semua) |
 | GET | `/api/skills/match?q=...&limit=5&fallback=false` | Skill apa yang akan terpilih untuk sebuah pesan, skor kandidat, dan apakah skornya ambigu (`fallback=true` ikut menjalankan pemilih cadangan) |
 | GET | `/api/skills/preview/:name?model=...&budget=...` | Teks skill persis seperti yang akan disisipkan (sudah dibersihkan dan sesuai budget) |

@@ -142,10 +142,14 @@ func messageFor(fe validator.FieldError) string {
 
 // toSnake mengubah NamaField menjadi nama_field agar cocok dengan json tag.
 func toSnake(s string) string {
+	// huruf kapital berurutan = satu singkatan: ExternalID -> external_id, HTTPServer -> http_server
+	isUpper := func(r rune) bool { return r >= 'A' && r <= 'Z' }
+	runes := []rune(s)
 	var b strings.Builder
-	for i, r := range s {
-		if r >= 'A' && r <= 'Z' {
-			if i > 0 {
+	for i, r := range runes {
+		if isUpper(r) {
+			startsWord := !isUpper(runes[max(i-1, 0)]) || (i+1 < len(runes) && !isUpper(runes[i+1]))
+			if i > 0 && startsWord {
 				b.WriteByte('_')
 			}
 			b.WriteRune(r + 32)

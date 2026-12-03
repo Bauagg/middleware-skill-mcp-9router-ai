@@ -35,7 +35,7 @@ Key itu dipakai untuk **semua** panggilan ke 9Router selama chat tersebut: jawab
 
 ## Identitas user: header `X-User-Id`
 
-Aplikasi pihak ketiga (mis. Luma) mengirim identitas user di header **`X-User-Id`** (huruf, angka, `. _ @ : -`, maks 128). User yang login di middleware tidak perlu header ini: `user_id`-nya diambil dari token, dan header `X-User-Id` diabaikan. Semua data per user dipisah berdasarkan `user_id`.
+Aplikasi yang memakai **secret key user** (dibuat di halaman Profil, berawalan `msk_`, dikirim di `X-API-Key` atau `Authorization: Bearer`) tidak perlu header ini: `user_id` = pemilik key. Aplikasi pihak ketiga dengan key dari `API_KEYS` (mis. Luma) mengirim user di header **`X-User-Id`**: **id akun atau email** user yang sudah terdaftar di middleware. Middleware mencarinya di `m_users` dan memakai `id` akunnya sebagai `user_id`, jadi datanya sama dengan saat user itu login di web middleware. User yang belum terdaftar ditolak **403** (`unknown_user`). User yang login di middleware tidak perlu header ini: `user_id`-nya diambil dari token, dan header `X-User-Id` diabaikan. Semua data per user dipisah berdasarkan `user_id`. Detail: [Akun dan login](12-akun-dan-login.md#user-dari-aplikasi-pihak-ketiga).
 
 **Role:** admin (pemilik aplikasi, lihat [Akun dan login](12-akun-dan-login.md)) melihat dan mengelola data **semua** user di endpoint `/api/*`. User biasa, termasuk semua user dari pihak ketiga, hanya melihat miliknya. Skill dan server MCP buatan admin selalu global (berlaku untuk semua user).
 
@@ -46,7 +46,8 @@ Aplikasi pihak ketiga (mis. Luma) mengirim identitas user di header **`X-User-Id
 | `/api/usage-logs*`, `/api/evals/*` | **wajib**, data milik user itu (admin: semua, log bisa difilter `?user_id=`) |
 | `GET /api/mcp/admin/servers` | **khusus admin** (403 untuk lainnya): server MCP tambahan dan status login semua user |
 | `/api/mcp/servers/:name/connect` | header/token **atau** link bertanda tangan dari chat (pada link, user hanya diambil dari tanda tangan) |
-| `/api/mcp/oauth/callback`, `/images/:file`, `/api/skills*` | tidak perlu (skill berlaku untuk semua user) |
+| `/api/mcp/oauth/callback`, `/images/:file`, `/api/skills*` | tidak perlu (skill berlaku untuk semua user); bila ada, upload mencatat pemiliknya |
+| `DELETE /api/skills/:name` | wajib (admin: skill siapa pun, user: hanya skill miliknya) |
 
 ## Bentuk respons `/api/*`
 
@@ -115,8 +116,9 @@ curl http://localhost:4000/v1/chat/completions \
 
 | Method | URL | Keterangan |
 |---|---|---|
-| GET | `/api/skills` | Daftar skill terpasang: `name`, `description`, `files`, `has_short`, `size_bytes`, `updated_at` (dan `error` bila rusak) |
-| POST | `/api/skills/upload` | Upload zip (form `file`, opsional `overwrite=true`) |
+| GET | `/api/skills` | Daftar skill terpasang: `name`, `description`, `files`, `has_short`, `size_bytes`, `updated_at`, `mine`, `can_delete`, `owner` (hanya admin), dan `error` bila rusak |
+| POST | `/api/skills/upload` | Upload zip (form `file`, opsional `overwrite=true`). Pengunggah menjadi pemilik; user biasa hanya boleh mengganti skill miliknya (403) |
+| DELETE | `/api/skills/:name` | Hapus skill (dipindah ke `skills/.trash/`, bukan dihapus permanen). Admin: skill siapa pun; user: hanya miliknya. Skill tanpa pemilik (skill lama) hanya bisa dihapus admin |
 | GET | `/api/skills/export?names=a,b` | Download zip berisi skill yang terpasang (tanpa `names` = semua). Link ini juga diberikan chat setelah impor dari GitHub. |
 | GET | `/api/skills/match?q=&limit=5&fallback=false&model=` | Skill yang akan terpilih untuk sebuah pesan, skor semua kandidat, dan apakah ambigu. `fallback=true` butuh `model`, header `X-Router-URL`, dan header `X-Router-Key`. |
 | GET | `/api/skills/preview/:name?model=&budget=` | Teks skill persis seperti yang akan disisipkan |

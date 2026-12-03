@@ -29,6 +29,7 @@ import (
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/response"
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/skillclean"
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/tokens"
+	"github.com/Bauagg/middleware-skill-ai/internal/pkg/userctx"
 )
 
 const (
@@ -73,7 +74,8 @@ func NewService(repo *Repository, onChange func()) *Service {
 
 // List mengembalikan semua skill yang terpasang, terurut menurut nama.
 // Skill yang SKILL.md-nya hilang atau rusak tetap ditampilkan dengan Error terisi.
-func (s *Service) List() ([]SkillDetail, error) {
+// Skill berlaku untuk semua user; Mine dan CanDelete dihitung untuk user di ctx.
+func (s *Service) List(ctx context.Context) ([]SkillDetail, error) {
 	names, err := s.repo.List()
 	if err != nil {
 		return nil, internalErr("list skills", err)
@@ -86,12 +88,18 @@ func (s *Service) List() ([]SkillDetail, error) {
 			return nil, internalErr("stat skill "+name, err)
 		}
 
+		owner := s.repo.Owner(name)
 		item := SkillDetail{
 			Name:      name,
 			Files:     st.Files,
 			HasShort:  st.HasShort,
 			SizeBytes: st.Bytes,
 			UpdatedAt: st.ModTime,
+			Mine:      owner != "" && owner == userctx.From(ctx),
+			CanDelete: canManage(ctx, owner),
+		}
+		if userctx.IsAdmin(ctx) {
+			item.Owner = owner
 		}
 
 		if data, err := s.repo.ReadFile(name, skillFile); err != nil {
@@ -216,7 +224,9 @@ func internalErr(msg string, err error) error {
 // Upload memvalidasi zip lalu memasang skill di dalamnya secara atomik:
 // semua file diekstrak ke folder staging dulu, baru dipindah (rename) ke
 // folder skill. Bila ada yang gagal, skill yang sudah terpasang dipulihkan.
-func (s *Service) Upload(zr *zip.Reader, input UploadInput) (*UploadResult, error) {
+// Pemilik skill baru adalah user di ctx; skill yang diganti tetap milik
+// pemilik lamanya, dan user biasa hanya boleh mengganti skill miliknya.
+func (s *Service) Upload(ctx context.Context, zr *zip.Reader, input UploadInput) (*UploadResult, error) {
 	entries, skipped, err := collectEntries(zr)
 	if err != nil {
 		return nil, err
@@ -233,6 +243,22 @@ func (s *Service) Upload(zr *zip.Reader, input UploadInput) (*UploadResult, erro
 	pending, err := parseSkills(roots, grouped)
 	if err != nil {
 		return nil, err
+	}
+
+	owners := make(map[string]string, len(pending))
+	var forbidden []response.FieldError
+	for _, p := range pending {
+		owners[p.name] = userctx.From(ctx)
+		if s.repo.Exists(p.name) {
+			owners[p.name] = s.repo.Owner(p.name)
+			if input.Overwrite && !canManage(ctx, owners[p.name]) {
+				forbidden = append(forbidden, fieldErr("name",
+					fmt.Sprintf("skill '%s' milik user lain, pakai nama lain", p.name)))
+			}
+		}
+	}
+	if len(forbidden) > 0 {
+		return nil, apperror.NewForbidden("Tidak boleh mengganti skill milik user lain", forbidden...)
 	}
 
 	if !input.Overwrite {
@@ -261,6 +287,9 @@ func (s *Service) Upload(zr *zip.Reader, input UploadInput) (*UploadResult, erro
 			if err := extractFile(staging, dst, e, &budget); err != nil {
 				return nil, err
 			}
+		}
+		if err := s.repo.StageOwner(filepath.Join(staging, p.name), owners[p.name]); err != nil {
+			return nil, internalErr("write skill owner", err)
 		}
 	}
 
@@ -306,6 +335,37 @@ func (s *Service) Upload(zr *zip.Reader, input UploadInput) (*UploadResult, erro
 
 	logger.Info("skills uploaded", zap.Int("count", len(result.Skills)))
 	return result, nil
+}
+
+// canManage melaporkan apakah user di ctx boleh mengganti atau menghapus
+// skill milik owner: admin selalu boleh, user biasa hanya skill miliknya.
+func canManage(ctx context.Context, owner string) bool {
+	return userctx.IsAdmin(ctx) || (owner != "" && owner == userctx.From(ctx))
+}
+
+// Delete menghapus skill (dipindah ke .trash, lihat Repository.Trash).
+// Admin boleh menghapus skill siapa pun, user biasa hanya skill miliknya.
+func (s *Service) Delete(ctx context.Context, name string) error {
+	if !validName(name) || !s.repo.Exists(name) {
+		return apperror.NewNotFound("Skill tidak ditemukan")
+	}
+	if !canManage(ctx, s.repo.Owner(name)) {
+		return apperror.NewForbidden("Kamu hanya bisa menghapus skill milikmu sendiri")
+	}
+	if err := s.repo.Trash(name); err != nil {
+		return internalErr("trash skill "+name, err)
+	}
+	if s.onChange != nil {
+		s.onChange()
+	}
+	logger.Info("skill dihapus", zap.String("skill", name), zap.String("by", userctx.From(ctx)))
+	return nil
+}
+
+// validName menolak nama yang bisa keluar dari folder skill atau menunjuk
+// folder internal (staging, backup, sampah).
+func validName(name string) bool {
+	return name != "" && name == filepath.Base(name) && !strings.HasPrefix(name, ".")
 }
 
 // collectEntries membaca daftar file zip, menolak path berbahaya (zip slip,
@@ -655,7 +715,7 @@ func (t *ImportTool) Call(ctx context.Context, _ string, args string) llmtool.Re
 		return llmtool.Result{Text: "zip skill rusak: " + err.Error(), IsError: true}
 	}
 
-	res, err := t.svc.Upload(zr, UploadInput{Overwrite: a.Overwrite})
+	res, err := t.svc.Upload(ctx, zr, UploadInput{Overwrite: a.Overwrite})
 	if err != nil {
 		var ae *apperror.AppError
 		if errors.As(err, &ae) {
@@ -1042,7 +1102,7 @@ func (t *CreateTool) Call(ctx context.Context, _ string, args string) llmtool.Re
 	if err != nil {
 		return llmtool.Result{Text: "zip skill rusak: " + err.Error(), IsError: true}
 	}
-	res, err := t.svc.Upload(zr, UploadInput{Overwrite: a.Overwrite})
+	res, err := t.svc.Upload(ctx, zr, UploadInput{Overwrite: a.Overwrite})
 	if err != nil {
 		var ae *apperror.AppError
 		if errors.As(err, &ae) {
