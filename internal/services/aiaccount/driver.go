@@ -91,6 +91,17 @@ type Session interface {
 	Video(ctx context.Context, prompt string) ([]byte, error)
 }
 
+// imageEditor dipenuhi sesi yang bisa membuat gambar dari prompt dan gambar
+// bahan (mis. foto produk asli). Sesi lain dilewati untuk permintaan ini.
+type imageEditor interface {
+	ImageWith(ctx context.Context, prompt, size string, inputs []clients.InputImage) (*clients.GeneratedImage, error)
+}
+
+// videoEditor dipenuhi sesi yang bisa membuat video dari prompt dan gambar bahan (mis. foto produk asli).
+type videoEditor interface {
+	VideoWith(ctx context.Context, prompt string, inputs []clients.InputImage) ([]byte, error)
+}
+
 // emailer dipenuhi sesi yang tahu email akunnya (dipakai sebagai nama akun
 // otomatis setelah login).
 type emailer interface{ Email() string }

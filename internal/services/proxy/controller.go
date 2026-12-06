@@ -23,18 +23,36 @@ import (
 // lampiran gambar/file dalam base64.
 const maxBodyBytes = 50 << 20
 
+// Images membuat gambar untuk POST /v1/images/generations dan
+// /v1/images/edits lalu menyimpannya ke Galeri Gambar; imagegen.Controller
+// memenuhinya. Generations false berarti request diteruskan polos ke 9Router.
+type Images interface {
+	Generations(c *gin.Context) bool
+	Edits(c *gin.Context)
+}
+
+// Videos membuat video untuk POST /v1/videos/generations dengan akun AI user (Gemini Veo);
+// aiaccount.Controller memenuhinya.
+type Videos interface {
+	VideoGenerations(c *gin.Context)
+}
+
 // Controller menangani request HTTP untuk proxy.
 type Controller struct {
 	service *Service
+	images  Images // boleh nil (gambar diteruskan polos)
+	videos  Videos // boleh nil (endpoint video tidak tersedia)
 }
 
 // NewController membuat controller proxy.
-func NewController(service *Service) *Controller {
-	return &Controller{service: service}
+func NewController(service *Service, images Images, videos Videos) *Controller {
+	return &Controller{service: service, images: images, videos: videos}
 }
 
 // Handle menangani semua request /v1/*. POST /v1/chat/completions disisipi
-// skill lebih dulu; path lain diteruskan polos ke 9Router.
+// skill lebih dulu; POST /v1/images/generations dan /v1/images/edits dibuat
+// dan disimpan ke Galeri; POST /v1/videos/generations dibuat akun AI user (Veo)
+// dan disimpan ke Galeri Video; path lain diteruskan polos ke 9Router.
 func (h *Controller) Handle(c *gin.Context) {
 	// key 9Router milik user wajib untuk semua /v1/*: middleware tidak
 	// memakai key-nya sendiri untuk request client
@@ -53,6 +71,18 @@ func (h *Controller) Handle(c *gin.Context) {
 		return
 	}
 	c.Request = c.Request.WithContext(userctx.WithRouterURL(userctx.WithRouterKey(c.Request.Context(), key), base))
+
+	if c.Request.Method == http.MethodPost && c.Param("path") == "/images/generations" && h.images != nil && h.images.Generations(c) {
+		return
+	}
+	if c.Request.Method == http.MethodPost && c.Param("path") == "/images/edits" && h.images != nil {
+		h.images.Edits(c)
+		return
+	}
+	if c.Request.Method == http.MethodPost && c.Param("path") == "/videos/generations" && h.videos != nil {
+		h.videos.VideoGenerations(c)
+		return
+	}
 
 	if c.Request.Method != http.MethodPost || c.Param("path") != "/chat/completions" {
 		h.service.Forward(c.Writer, c.Request)

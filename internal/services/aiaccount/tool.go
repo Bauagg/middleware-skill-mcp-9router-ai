@@ -68,7 +68,7 @@ func (s *Service) Call(ctx context.Context, _ string, args string) llmtool.Resul
 		a.Prompt = string(r[:maxVideoPromptRunes])
 	}
 
-	v, err := s.GenerateVideo(ctx, userctx.From(ctx), a.Prompt)
+	v, err := s.GenerateVideo(ctx, userctx.From(ctx), a.Prompt, nil)
 	if err != nil {
 		text := "gagal membuat video: " + err.Error()
 		if !errors.Is(err, ErrVideoBusy) {

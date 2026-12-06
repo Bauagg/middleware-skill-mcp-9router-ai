@@ -568,14 +568,23 @@ func (s *Service) Chat(ctx context.Context, messages []clients.ChatMessage) (tex
 // gambar
 // ---------------------------------------------------------------------------
 
-// GenerateImage membuat satu gambar dengan akun AI yang tersedia.
-func (s *Service) GenerateImage(ctx context.Context, prompt, size string) (*clients.GeneratedImage, error) {
+// GenerateImage membuat satu gambar dengan akun AI yang tersedia. Dengan
+// gambar bahan (inputs), hanya akun yang bisa memakai bahan yang dicoba.
+func (s *Service) GenerateImage(ctx context.Context, prompt, size string, inputs []clients.InputImage) (*clients.GeneratedImage, error) {
 	ctx, cancel := context.WithTimeout(ctx, imageTimeout)
 	defer cancel()
 	var img *clients.GeneratedImage
 	c, err := s.run(ctx, kindImage, func(sess Session) error {
 		var err error
-		img, err = sess.Image(ctx, prompt, size)
+		if len(inputs) == 0 {
+			img, err = sess.Image(ctx, prompt, size)
+			return err
+		}
+		ed, ok := sess.(imageEditor)
+		if !ok {
+			return ErrUnsupported
+		}
+		img, err = ed.ImageWith(ctx, prompt, size, inputs)
 		return err
 	})
 	if err != nil {
@@ -596,6 +605,7 @@ type ImageSource struct {
 
 type imageGenerator interface {
 	Generate(ctx context.Context, model, prompt, size string) (*clients.GeneratedImage, error)
+	Edit(ctx context.Context, model, prompt string, inputs []clients.InputImage) (*clients.GeneratedImage, error)
 	ImageModels(ctx context.Context) ([]string, error)
 }
 
@@ -621,8 +631,14 @@ func (g *ImageSource) ImageModels(ctx context.Context) ([]string, error) {
 
 // Generate membuat gambar dengan model yang diminta.
 func (g *ImageSource) Generate(ctx context.Context, model, prompt, size string) (*clients.GeneratedImage, error) {
+	return g.GenerateWith(ctx, model, prompt, size, nil)
+}
+
+// GenerateWith membuat gambar dengan model yang diminta dan gambar bahan
+// (boleh kosong). Model 9Router memakai bahan lewat Edit.
+func (g *ImageSource) GenerateWith(ctx context.Context, model, prompt, size string, inputs []clients.InputImage) (*clients.GeneratedImage, error) {
 	if model == ImageModel {
-		img, err := g.svc.GenerateImage(ctx, prompt, size)
+		img, err := g.svc.GenerateImage(ctx, prompt, size, inputs)
 		switch {
 		case errors.Is(err, errNoAccount):
 			// tanpa jeda: akun yang baru ditambahkan langsung dipakai
@@ -636,7 +652,16 @@ func (g *ImageSource) Generate(ctx context.Context, model, prompt, size string) 
 	if g.next == nil {
 		return nil, fmt.Errorf("model gambar %s tidak dikenal", model)
 	}
+	if len(inputs) > 0 {
+		return g.next.Edit(ctx, model, prompt, inputs)
+	}
 	return g.next.Generate(ctx, model, prompt, size)
+}
+
+// AcceptsInputs melaporkan apakah model bisa memakai gambar bahan: akun AI
+// (sesi yang tidak bisa dilewati per akun) dan model 9Router yang dikenal.
+func (g *ImageSource) AcceptsInputs(model string) bool {
+	return model == ImageModel || clients.SupportsImageInput(model)
 }
 
 // ---------------------------------------------------------------------------
@@ -648,7 +673,8 @@ var ErrVideoBusy = errors.New("video kamu yang lain sedang dibuat; tunggu sampai
 
 // GenerateVideo membuat satu video dengan akun AI yang tersedia, menyimpannya,
 // dan mencatatnya untuk user. Hanya satu video sekaligus per user.
-func (s *Service) GenerateVideo(ctx context.Context, userID, prompt string) (*GeneratedVideo, error) {
+// Dengan gambar bahan (inputs), hanya akun yang bisa memakai bahan yang dicoba.
+func (s *Service) GenerateVideo(ctx context.Context, userID, prompt string, inputs []clients.InputImage) (*GeneratedVideo, error) {
 	if _, busy := s.videoBusy.LoadOrStore(userID, true); busy {
 		return nil, ErrVideoBusy
 	}
@@ -660,7 +686,15 @@ func (s *Service) GenerateVideo(ctx context.Context, userID, prompt string) (*Ge
 	var data []byte
 	c, err := s.run(ctx, kindVideo, func(sess Session) error {
 		var err error
-		data, err = sess.Video(ctx, prompt)
+		if len(inputs) == 0 {
+			data, err = sess.Video(ctx, prompt)
+			return err
+		}
+		ed, ok := sess.(videoEditor)
+		if !ok {
+			return ErrUnsupported
+		}
+		data, err = ed.VideoWith(ctx, prompt, inputs)
 		return err
 	})
 	if err != nil {

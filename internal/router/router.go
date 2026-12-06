@@ -238,7 +238,8 @@ func Register(r *gin.Engine, db *gorm.DB, cfg *config.Config, tokens *jwtauth.Is
 		ToolMaxSteps: cfg.MCP.MaxSteps,
 		Budgets:      cfg.Skill.Budgets,
 	})
-	proxy.RegisterRoutes(r, proxy.NewController(proxyService))
+	// gambar & video dari aplikasi lain (POST /v1/images/*, /v1/videos/generations) ikut disimpan ke Galeri
+	proxy.RegisterRoutes(r, proxy.NewController(proxyService, imagegen.NewController(imageService), aiaccount.NewController(aiService)))
 
 	return func(ctx context.Context) {
 		usageService.Close(ctx)

@@ -23,6 +23,10 @@ const (
 	urlGenerate = "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
 	urlBatch    = "https://gemini.google.com/_/BardChatUi/data/batchexecute"
 	urlRotate   = "https://accounts.google.com/RotateCookies"
+	urlUpload   = "https://content-push.googleapis.com/upload"
+
+	// defaultPushID dipakai bila halaman Gemini tidak mencantumkan Push-ID upload
+	defaultPushID = "feeds/mcudyrk2a4khkz"
 
 	userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
 )
@@ -33,6 +37,7 @@ var (
 	reSession  = regexp.MustCompile(`"FdrFJe":\s*"(.*?)"`)
 	reLanguage = regexp.MustCompile(`"TuX5cc":\s*"(.*?)"`)
 	reEmail    = regexp.MustCompile(`"oPEP7c":\s*"([^"@\s]+@[^"\s]+)"`)
+	rePushID   = regexp.MustCompile(`"qKIAYe":\s*"(.*?)"`)
 )
 
 // Kesalahan yang dibedakan pemanggil untuk memilih tindakan (login ulang,
@@ -57,6 +62,7 @@ type Session struct {
 	sid      string // FdrFJe, dikirim sebagai f.sid
 	lang     string
 	email    string // email akun Google, bila tercantum di halaman
+	pushID   string // qKIAYe, header Push-ID saat upload file
 	initAt   time.Time
 	reqID    int
 	rotateAt time.Time
@@ -156,6 +162,7 @@ func (s *Session) Init(ctx context.Context) error {
 	if e := match(reEmail, page); e != "" {
 		s.email = e
 	}
+	s.pushID = match(rePushID, page)
 	s.initAt = time.Now()
 	s.mu.Unlock()
 	return nil

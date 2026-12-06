@@ -55,12 +55,22 @@ var reArtifact = regexp.MustCompile(`https?://googleusercontent\.com/\S+\s*`)
 // selesai. Video bisa membuat respons diam beberapa menit, jadi batas waktunya
 // diatur pemanggil lewat ctx.
 func (s *Session) Generate(ctx context.Context, prompt string) (*Reply, error) {
+	return s.GenerateWith(ctx, prompt, nil)
+}
+
+// GenerateWith seperti Generate, dengan lampiran file (mis. foto produk yang
+// harus dipakai apa adanya di gambar yang dibuat).
+func (s *Session) GenerateWith(ctx context.Context, prompt string, files []File) (*Reply, error) {
 	if !s.Ready() {
 		if err := s.Init(ctx); err != nil {
 			return nil, err
 		}
 	}
-	r, err := s.generate(ctx, prompt)
+	attached, err := s.uploadAll(ctx, files)
+	if err != nil {
+		return nil, err
+	}
+	r, err := s.generate(ctx, prompt, attached)
 	if !errors.Is(err, ErrAuth) {
 		return r, err
 	}
@@ -69,10 +79,10 @@ func (s *Session) Generate(ctx context.Context, prompt string) (*Reply, error) {
 	if err := s.Init(ctx); err != nil {
 		return nil, err
 	}
-	return s.generate(ctx, prompt)
+	return s.generate(ctx, prompt, attached)
 }
 
-func (s *Session) generate(ctx context.Context, prompt string) (*Reply, error) {
+func (s *Session) generate(ctx context.Context, prompt string, attached []any) (*Reply, error) {
 	q, token := s.rpcParams()
 	s.mu.Lock()
 	lang := s.lang
@@ -80,7 +90,11 @@ func (s *Session) generate(ctx context.Context, prompt string) (*Reply, error) {
 
 	id := newUUID()
 	req := make([]any, 81)
-	req[0] = []any{prompt, 0, nil, nil, nil, nil, 0}
+	var files any // slot lampiran: nil, atau [[[id], nama], ...]
+	if len(attached) > 0 {
+		files = attached
+	}
+	req[0] = []any{prompt, 0, nil, files, nil, nil, 0}
 	req[1] = []any{lang}
 	req[2] = []any{"", "", "", nil, nil, nil, nil, nil, nil, ""}
 	req[6] = []any{1}
@@ -160,32 +174,37 @@ func parseReply(body string) (*Reply, error) {
 		if len(cands) == 0 {
 			continue
 		}
-		c := cands[0]
-		if v := str(c, 0); v != "" {
-			r.rcid = v
-		}
-		if t := str(c, 1, 0); t != "" {
-			r.Text = t
-		}
-		rich := at(c, 12)
-		if imgs := list(field(rich, 7), 0); len(imgs) > 0 {
-			r.Images = r.Images[:0]
-			for _, g := range imgs {
-				if u := str(g, 0, 3, 3); u != "" {
-					r.Images = append(r.Images, GeneratedImage{URL: u, ID: str(g, 1, 0), Alt: str(g, 0, 3, 2)})
-				}
-			}
-		}
-		if urls := list(field(rich, 59), 0, 0, 0, 0, 7); len(urls) >= 2 {
-			u, _ := urls[1].(string)
-			th, _ := urls[0].(string)
-			if u != "" {
-				r.Videos = []GeneratedVideo{{URL: u, Thumbnail: th}}
-			}
-		}
+		fillCandidate(r, cands[0])
 	}
 	r.Text = strings.TrimSpace(reArtifact.ReplaceAllString(r.Text, ""))
 	return r, nil
+}
+
+// fillCandidate membaca teks, gambar, dan video satu kandidat jawaban (bentuk yang sama di stream generate
+// maupun di riwayat percakapan).
+func fillCandidate(r *Reply, c any) {
+	if v := str(c, 0); v != "" {
+		r.rcid = v
+	}
+	if t := str(c, 1, 0); t != "" {
+		r.Text = t
+	}
+	rich := at(c, 12)
+	if imgs := list(field(rich, 7), 0); len(imgs) > 0 {
+		r.Images = r.Images[:0]
+		for _, g := range imgs {
+			if u := str(g, 0, 3, 3); u != "" {
+				r.Images = append(r.Images, GeneratedImage{URL: u, ID: str(g, 1, 0), Alt: str(g, 0, 3, 2)})
+			}
+		}
+	}
+	if urls := list(field(rich, 59), 0, 0, 0, 0, 7); len(urls) >= 2 {
+		u, _ := urls[1].(string)
+		th, _ := urls[0].(string)
+		if u != "" {
+			r.Videos = []GeneratedVideo{{URL: u, Thumbnail: th}}
+		}
+	}
 }
 
 func replyError(code int) error {

@@ -57,7 +57,11 @@ var imageIntent = llmtool.Intent{
 // Generator membuat gambar dan mendaftar model gambar akun user;
 // clients.ImageClient memenuhinya.
 type Generator interface {
-	Generate(ctx context.Context, model, prompt, size string) (*clients.GeneratedImage, error)
+	// GenerateWith membuat gambar; inputs (boleh kosong) adalah gambar bahan
+	// yang harus dipakai, mis. foto produk asli.
+	GenerateWith(ctx context.Context, model, prompt, size string, inputs []clients.InputImage) (*clients.GeneratedImage, error)
+	// AcceptsInputs melaporkan apakah model bisa memakai gambar bahan.
+	AcceptsInputs(model string) bool
 	ImageModels(ctx context.Context) ([]string, error)
 }
 
@@ -151,35 +155,19 @@ func (s *Service) Call(ctx context.Context, _ string, args string) llmtool.Resul
 	}
 
 	start := time.Now()
-	img, model, err := s.generate(ctx, a.Prompt)
+	img, model, err := s.generate(ctx, a.Prompt, s.opt.Size, "", nil)
 	if err != nil {
 		return llmtool.Result{Text: "gagal membuat gambar: " + err.Error() +
 			". Sampaikan ke user bahwa layanan gambar sedang tidak tersedia dan sarankan mencoba lagi nanti.", IsError: true}
 	}
-	name, err := s.repo.Save(img.Data, img.MIME)
-	if err != nil {
-		logger.Error("simpan gambar gagal", zap.Error(err))
-		return llmtool.Result{Text: "gambar dibuat tetapi gagal disimpan: " + err.Error(), IsError: true}
-	}
-
-	url := strings.TrimRight(s.opt.BaseURL, "/") + "/images/" + name
 	alt := strings.TrimSpace(a.Alt)
 	if alt == "" {
 		alt = "gambar"
 	}
 	alt = strings.NewReplacer("[", "", "]", "").Replace(alt)
-	latency := time.Since(start)
-	logger.Info("gambar dibuat", zap.String("file", name), zap.Int("bytes", len(img.Data)), zap.Duration("latency", latency))
-
-	// catatan di database hanya pelengkap: bila gagal, gambar tetap dikirim ke user
-	rec := &GeneratedImage{
-		UserID: userctx.From(ctx), URL: url, FileName: name, Prompt: a.Prompt, RevisedPrompt: img.RevisedPrompt, Alt: alt,
-		Model: model, MIME: img.MIME, SizeBytes: len(img.Data), LatencyMs: latency.Milliseconds(),
-	}
-	dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer dbCancel()
-	if err := s.repo.Create(dbCtx, rec); err != nil {
-		logger.Warn("catat gambar ke database gagal", zap.String("file", name), zap.Error(err))
+	url, err := s.store(ctx, img, model, a.Prompt, alt, start)
+	if err != nil {
+		return llmtool.Result{Text: "gambar dibuat tetapi gagal disimpan: " + err.Error(), IsError: true}
 	}
 
 	// model tidak bisa melihat gambar hasilnya; tanpa peringatan ini model
@@ -194,27 +182,124 @@ func (s *Service) Call(ctx context.Context, _ string, args string) llmtool.Resul
 	return llmtool.Result{Text: text}
 }
 
+// store menyimpan file gambar lalu mencatatnya di t_generated_images (tampil
+// di Galeri Gambar), dan mengembalikan link publiknya.
+func (s *Service) store(ctx context.Context, img *clients.GeneratedImage, model, prompt, alt string, start time.Time) (string, error) {
+	name, err := s.repo.Save(img.Data, img.MIME)
+	if err != nil {
+		logger.Error("simpan gambar gagal", zap.Error(err))
+		return "", err
+	}
+
+	url := strings.TrimRight(s.opt.BaseURL, "/") + "/images/" + name
+	latency := time.Since(start)
+	logger.Info("gambar dibuat", zap.String("file", name), zap.Int("bytes", len(img.Data)), zap.Duration("latency", latency))
+
+	// catatan di database hanya pelengkap: bila gagal, gambar tetap dikirim ke user
+	rec := &GeneratedImage{
+		UserID: userctx.From(ctx), URL: url, FileName: name, Prompt: prompt, RevisedPrompt: img.RevisedPrompt, Alt: alt,
+		Model: model, MIME: img.MIME, SizeBytes: len(img.Data), LatencyMs: latency.Milliseconds(),
+	}
+	dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer dbCancel()
+	if err := s.repo.Create(dbCtx, rec); err != nil {
+		logger.Warn("catat gambar ke database gagal", zap.String("file", name), zap.Error(err))
+	}
+	return url, nil
+}
+
+// AutoModel di field model POST /v1/images/generations berarti model gambar
+// akun user dicoba berurutan, sama seperti tool generate_image.
+const AutoModel = "auto"
+
+// maxAltRunes mengikuti ukuran kolom alt.
+const maxAltRunes = 500
+
+// CreateRequest adalah permintaan gambar dari aplikasi lain
+// (POST /v1/images/generations dan /v1/images/edits).
+type CreateRequest struct {
+	Model  string // kosong atau "auto": model akun user dicoba berurutan
+	Prompt string
+	Size   string // kosong: ukuran bawaan provider
+	Alt    string // keterangan untuk Galeri; kosong: awal prompt
+
+	// Inputs adalah gambar bahan (mis. foto produk asli); hanya model yang
+	// bisa memakai bahan yang dicoba.
+	Inputs []clients.InputImage
+}
+
+// Created adalah gambar hasil Create. URL kosong bila gambar gagal disimpan
+// (gambarnya tetap dikirim ke client).
+type Created struct {
+	Image *clients.GeneratedImage
+	Model string
+	URL   string
+}
+
+// Create membuat gambar untuk aplikasi yang memanggil /v1/images/generations
+// (mis. Luma) lalu menyimpannya seperti gambar dari chat, sehingga ikut tampil
+// di Galeri Gambar user pemilik key.
+func (s *Service) Create(ctx context.Context, req CreateRequest) (*Created, error) {
+	start := time.Now()
+	only := strings.TrimSpace(req.Model)
+	if strings.EqualFold(only, AutoModel) {
+		only = ""
+	}
+	img, model, err := s.generate(ctx, req.Prompt, req.Size, only, req.Inputs)
+	if err != nil {
+		return nil, err
+	}
+
+	alt := strings.Join(strings.Fields(req.Alt), " ")
+	if alt == "" {
+		alt = strings.Join(strings.Fields(req.Prompt), " ")
+	}
+	if r := []rune(alt); len(r) > maxAltRunes {
+		alt = string(r[:maxAltRunes-3]) + "..."
+	}
+	url, err := s.store(ctx, img, model, req.Prompt, alt, start)
+	if err != nil {
+		url = ""
+	}
+	return &Created{Image: img, Model: model, URL: url}, nil
+}
+
 // generate mencoba model gambar akun user satu per satu sesuai urutan dari 9Router.
 // Model yang baru saja menolak dilewati sementara, supaya user tidak menunggu
-// model yang pasti gagal di setiap request.
-func (s *Service) generate(ctx context.Context, prompt string) (*clients.GeneratedImage, string, error) {
-	models, err := s.models(ctx)
-	if err != nil {
-		return nil, "", err
+// model yang pasti gagal di setiap request. Bila only diisi, hanya model itu
+// yang dicoba (walau sedang dilewati) dan error-nya dikembalikan apa adanya.
+// Dengan gambar bahan, model yang tidak bisa memakai bahan tidak dicoba.
+func (s *Service) generate(ctx context.Context, prompt, size, only string, inputs []clients.InputImage) (*clients.GeneratedImage, string, error) {
+	var models []string
+	if only != "" {
+		models = []string{only}
+	} else {
+		all, err := s.models(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, m := range all {
+			if len(inputs) == 0 || s.gen.AcceptsInputs(m) {
+				models = append(models, m)
+			}
+		}
 	}
 	if len(models) == 0 {
+		if len(inputs) > 0 {
+			return nil, "", errors.New("belum ada model gambar yang bisa memakai gambar bahan; tambahkan akun Gemini di Akun AI atau model Gemini di 9Router")
+		}
 		return nil, "", errors.New("akun 9Router ini belum punya model gambar; tambahkan provider gambar di dashboard 9Router")
 	}
 	acct := account(ctx)
 	var reasons []string
 	for _, model := range models {
-		if until, cooling := s.cooling(acct + model); cooling {
+		if until, cooling := s.cooling(acct + model); cooling && only == "" {
 			reasons = append(reasons, fmt.Sprintf("%s dilewati sampai %s", model, until.Format("15:04")))
 			continue
 		}
 
 		attemptCtx, cancel := context.WithTimeout(ctx, s.opt.Timeout)
-		img, err := s.gen.Generate(attemptCtx, model, prompt, s.opt.Size)
+		img, err := s.gen.GenerateWith(attemptCtx, model, prompt, size, inputs)
 		cancel()
 		if err == nil {
 			if img.Model != "" {
@@ -231,6 +316,9 @@ func (s *Service) generate(ctx context.Context, prompt string) (*clients.Generat
 			s.mu.Lock()
 			s.coolUntil[acct+model] = time.Now().Add(wait)
 			s.mu.Unlock()
+		}
+		if only != "" {
+			return nil, "", err
 		}
 		logger.Warn("model gambar gagal, mencoba berikutnya", zap.String("model", model),
 			zap.Duration("dilewati", wait), zap.Error(err))

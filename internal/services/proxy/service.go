@@ -367,6 +367,14 @@ func (s *Service) Prepare(ctx context.Context, raw []byte, meta RequestMeta) (*P
 		body["stream"] = json.RawMessage("false")
 		changed = true
 	}
+	// tool_choice "none": client tidak mau tool middleware (skill, context pack,
+	// dan memori tetap disisipkan). Tanpa tool dari client, field-nya dibuang
+	// karena sebagian provider menolak tool_choice tanpa tools.
+	noTools := toolChoiceNone(body)
+	if noTools && !hasClientTools(body) {
+		delete(body, "tool_choice")
+		changed = true
+	}
 	if changed {
 		if out, err := json.Marshal(body); err == nil {
 			p.Body = out
@@ -434,7 +442,7 @@ func (s *Service) Prepare(ctx context.Context, raw []byte, meta RequestMeta) (*P
 
 	// 5. tool MCP yang cocok dengan pesan (bukan bila client membawa tool sendiri,
 	// karena tool client harus dijalankan client, bukan middleware)
-	if s.Tools != nil && query != "" && !hasClientTools(body) {
+	if s.Tools != nil && query != "" && !noTools && !hasClientTools(body) {
 		if specs := s.Tools.Select(ctx, toolQuery(messages)); len(specs) > 0 {
 			defs := make([]json.RawMessage, 0, len(specs))
 			for _, t := range specs {
@@ -626,6 +634,12 @@ func hasClientTools(body map[string]json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+// toolChoiceNone melaporkan apakah client mengirim tool_choice "none".
+func toolChoiceNone(body map[string]json.RawMessage) bool {
+	var choice string
+	return json.Unmarshal(body["tool_choice"], &choice) == nil && choice == "none"
 }
 
 // firstUserText mengambil teks dari pesan user pertama (dasar pengenal percakapan).

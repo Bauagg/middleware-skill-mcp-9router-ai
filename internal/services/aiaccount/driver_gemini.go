@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Bauagg/middleware-skill-ai/internal/clients"
 	gw "github.com/Bauagg/middleware-skill-ai/internal/clients/geminiweb"
@@ -72,8 +73,22 @@ func (g *geminiSession) Chat(ctx context.Context, messages []clients.ChatMessage
 	return text, nil
 }
 
-func (g *geminiSession) Image(ctx context.Context, prompt, _ string) (*clients.GeneratedImage, error) {
-	r, err := g.s.Generate(ctx, "Generate an image: "+prompt)
+func (g *geminiSession) Image(ctx context.Context, prompt, size string) (*clients.GeneratedImage, error) {
+	return g.ImageWith(ctx, prompt, size, nil)
+}
+
+// ImageWith membuat gambar dengan gambar bahan terlampir (diunggah seperti
+// lampiran di web Gemini), mis. foto produk yang harus dipakai apa adanya.
+func (g *geminiSession) ImageWith(ctx context.Context, prompt, _ string, inputs []clients.InputImage) (*clients.GeneratedImage, error) {
+	files := make([]gw.File, 0, len(inputs))
+	for i, in := range inputs {
+		files = append(files, gw.File{Name: fmt.Sprintf("bahan-%d%s", i+1, extFor(in.MIME)), MIME: in.MIME, Data: in.Data})
+	}
+	instruction := "Generate an image: "
+	if len(files) > 0 {
+		instruction = "Generate an image using the attached images as instructed: "
+	}
+	r, err := g.s.GenerateWith(ctx, instruction+prompt, files)
 	if err != nil {
 		return nil, geminiErr(err)
 	}
@@ -91,9 +106,31 @@ func (g *geminiSession) Image(ctx context.Context, prompt, _ string) (*clients.G
 }
 
 func (g *geminiSession) Video(ctx context.Context, prompt string) ([]byte, error) {
-	r, err := g.s.Generate(ctx, "Create a video (not an image): "+prompt)
+	return g.VideoWith(ctx, prompt, nil)
+}
+
+// VideoWith membuat video (Veo) dengan gambar bahan terlampir, mis. foto produk yang harus tampil apa adanya.
+func (g *geminiSession) VideoWith(ctx context.Context, prompt string, inputs []clients.InputImage) ([]byte, error) {
+	files := make([]gw.File, 0, len(inputs))
+	for i, in := range inputs {
+		files = append(files, gw.File{Name: fmt.Sprintf("bahan-%d%s", i+1, extFor(in.MIME)), MIME: in.MIME, Data: in.Data})
+	}
+	instruction := "Create a video (not an image): "
+	if len(files) > 0 {
+		instruction = "Create a video (not an image) using the attached images as instructed: "
+	}
+	r, err := g.s.GenerateWith(ctx, instruction+prompt, files)
 	if err != nil {
 		return nil, geminiErr(err)
+	}
+	// Veo bekerja di belakang layar: jawaban pertama hanya "sedang membuat video", hasilnya diambil
+	// dari percakapan itu sampai muncul (batas waktunya dari ctx, lihat videoTimeout)
+	if r.Pending() && !reLimit.MatchString(r.Text) {
+		if done, err := g.awaitVideo(ctx, r); err == nil {
+			r = done
+		} else if ctx.Err() != nil {
+			return nil, fmt.Errorf("Gemini belum selesai membuat video dalam batas waktu")
+		}
 	}
 	switch {
 	case len(r.Videos) > 0:
@@ -107,6 +144,46 @@ func (g *geminiSession) Video(ctx context.Context, prompt string) ([]byte, error
 	}
 	data, err := g.s.DownloadVideo(ctx, r.Videos[0])
 	return data, geminiErr(err)
+}
+
+// videoPoll adalah jeda membaca ulang percakapan selama video dibuat di belakang layar.
+const videoPoll = 15 * time.Second
+
+// awaitVideo membaca ulang percakapan sampai videonya muncul, atau Gemini menjawab limit habis.
+func (g *geminiSession) awaitVideo(ctx context.Context, r *gw.Reply) (*gw.Reply, error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(videoPoll):
+		}
+		latest, err := g.s.LatestReply(ctx, r)
+		if err != nil {
+			if errors.Is(err, gw.ErrAuth) || errors.Is(err, gw.ErrBlocked) {
+				return nil, err
+			}
+			continue // gangguan sesaat: coba lagi di putaran berikutnya
+		}
+		if latest == nil {
+			continue
+		}
+		if len(latest.Videos) > 0 || reLimit.MatchString(latest.Text) {
+			return latest, nil
+		}
+	}
+}
+
+// extFor memberi ekstensi nama lampiran dari tipe gambarnya.
+func extFor(mime string) string {
+	switch mime {
+	case "image/png":
+		return ".png"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	}
+	return ".jpg"
 }
 
 // geminiErr menerjemahkan kesalahan klien Gemini ke kesalahan Service.
