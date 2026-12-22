@@ -9,8 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/Bauagg/middleware-skill-ai/internal/clients"
 	gw "github.com/Bauagg/middleware-skill-ai/internal/clients/geminiweb"
+	"github.com/Bauagg/middleware-skill-ai/internal/logger"
 )
 
 // geminiDriver memakai Gemini Web (gemini.google.com) dengan sesi login Google.
@@ -20,11 +23,12 @@ func (geminiDriver) Info() DriverInfo {
 	return DriverInfo{
 		Key:         "gemini",
 		Name:        "Gemini",
-		Description: "Akun Google dengan Gemini (mis. Google AI Plus/Pro): chat (cadangan saat 9Router habis), gambar, dan video Veo memakai kuota langganan akun.",
+		Description: "Akun Google dengan Gemini (mis. Google AI Plus/Pro): chat (cadangan saat 9Router habis), gambar, video Veo, dan musik Lyria memakai kuota langganan akun.",
 		Auth:        AuthBrowser,
 		Text:        true,
 		Image:       true,
 		Video:       true,
+		Music:       true,
 
 		LoginURL:       "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fapp",
 		CookieDomains:  []string{"google.com"},
@@ -151,6 +155,11 @@ const videoPoll = 15 * time.Second
 
 // awaitVideo membaca ulang percakapan sampai videonya muncul, atau Gemini menjawab limit habis.
 func (g *geminiSession) awaitVideo(ctx context.Context, r *gw.Reply) (*gw.Reply, error) {
+	return g.awaitReply(ctx, r, func(latest *gw.Reply) bool { return len(latest.Videos) > 0 })
+}
+
+// awaitReply membaca ulang percakapan sampai ready terpenuhi, atau Gemini menjawab limit habis.
+func (g *geminiSession) awaitReply(ctx context.Context, r *gw.Reply, ready func(*gw.Reply) bool) (*gw.Reply, error) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -167,10 +176,43 @@ func (g *geminiSession) awaitVideo(ctx context.Context, r *gw.Reply) (*gw.Reply,
 		if latest == nil {
 			continue
 		}
-		if len(latest.Videos) > 0 || reLimit.MatchString(latest.Text) {
+		if ready(latest) || reLimit.MatchString(latest.Text) {
 			return latest, nil
 		}
 	}
+}
+
+// Music membuat satu musik instrumental (Lyria). Hasilnya file audio, atau video MP4 bila Gemini memberi musiknya
+// gambar sampul; tipenya ikut dikembalikan.
+func (g *geminiSession) Music(ctx context.Context, prompt string) ([]byte, string, error) {
+	r, err := g.s.Generate(ctx, "Create a music track: instrumental only, no vocals, no lyrics. Do not ask questions, create it right away. "+prompt)
+	if err != nil {
+		return nil, "", geminiErr(err)
+	}
+	// seperti video, musik bisa dibuat di belakang layar: percakapannya dibaca ulang sampai lampirannya muncul
+	if len(r.Media) == 0 && r.Pending() && !reLimit.MatchString(r.Text) {
+		if done, err := g.awaitReply(ctx, r, func(latest *gw.Reply) bool { return len(latest.Media) > 0 }); err == nil {
+			r = done
+		} else if ctx.Err() != nil {
+			return nil, "", fmt.Errorf("Gemini belum selesai membuat musik dalam batas waktu")
+		}
+	}
+	switch {
+	case len(r.Media) > 0:
+	case reLimit.MatchString(r.Text):
+		return nil, "", classify(ErrUsageLimit, errors.New("limit musik Gemini habis"))
+	case reGlitch.MatchString(r.Text):
+		return nil, "", fmt.Errorf("Gemini sedang error sementara: %s", clip(r.Text, 200))
+	default:
+		return nil, "", fmt.Errorf("Gemini tidak membuat musik: %s", clip(r.Text, 300))
+	}
+	data, ctype, err := g.s.DownloadAudio(ctx, r)
+	if err != nil {
+		// letak file musik di jawaban Gemini belum pasti: bagian lampirannya dicatat untuk diperiksa
+		logger.Warn("musik Gemini tidak bisa diunduh", zap.Strings("media", r.Media), zap.String("rich", r.RichDump(4000)), zap.Error(err))
+		return nil, "", geminiErr(err)
+	}
+	return data, ctype, nil
 }
 
 // extFor memberi ekstensi nama lampiran dari tipe gambarnya.

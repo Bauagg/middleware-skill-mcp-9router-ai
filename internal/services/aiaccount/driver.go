@@ -46,6 +46,7 @@ type DriverInfo struct {
 	Text  bool `json:"text"`
 	Image bool `json:"image"`
 	Video bool `json:"video"`
+	Music bool `json:"music"`
 	// Note: keterangan tambahan untuk user, mis. fitur yang belum tersedia.
 	Note string `json:"note,omitempty"`
 
@@ -100,6 +101,11 @@ type imageEditor interface {
 // videoEditor dipenuhi sesi yang bisa membuat video dari prompt dan gambar bahan (mis. foto produk asli).
 type videoEditor interface {
 	VideoWith(ctx context.Context, prompt string, inputs []clients.InputImage) ([]byte, error)
+}
+
+// musicMaker dipenuhi sesi yang bisa membuat musik; hasilnya file beserta tipenya (audio/..., atau video/mp4).
+type musicMaker interface {
+	Music(ctx context.Context, prompt string) ([]byte, string, error)
 }
 
 // emailer dipenuhi sesi yang tahu email akunnya (dipakai sebagai nama akun

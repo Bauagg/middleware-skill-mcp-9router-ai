@@ -64,10 +64,12 @@ type Account struct {
 	ChatCooldownUntil  *time.Time `json:"chat_cooldown_until"`
 	ImageCooldownUntil *time.Time `json:"image_cooldown_until"`
 	VideoCooldownUntil *time.Time `json:"video_cooldown_until"`
+	MusicCooldownUntil *time.Time `json:"music_cooldown_until"`
 
 	Chats         int        `json:"chats" gorm:"not null;default:0"` // jawaban chat saat 9Router habis
 	Images        int        `json:"images" gorm:"not null;default:0"`
 	Videos        int        `json:"videos" gorm:"not null;default:0"`
+	Musics        int        `json:"musics" gorm:"not null;default:0"`
 	LastUsedAt    *time.Time `json:"last_used_at"`
 	LastCheckedAt *time.Time `json:"last_checked_at"`
 	// Terakhir sesi diperbarui provider (rotasi berkala), tanda sesi masih hidup.

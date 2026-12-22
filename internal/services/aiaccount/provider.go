@@ -236,6 +236,8 @@ func (p *Provider) supports(kind string) bool {
 		return p.Info.Image && (!p.Info.ModelFields || p.ImageModel != "")
 	case kindVideo:
 		return p.Info.Video
+	case kindMusic:
+		return p.Info.Music
 	}
 	return false
 }

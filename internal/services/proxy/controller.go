@@ -31,17 +31,18 @@ type Images interface {
 	Edits(c *gin.Context)
 }
 
-// Videos membuat video untuk POST /v1/videos/generations dengan akun AI user (Gemini Veo);
-// aiaccount.Controller memenuhinya.
+// Videos membuat video untuk POST /v1/videos/generations (Gemini Veo) dan musik untuk POST /v1/music/generations
+// (Gemini Lyria) dengan akun AI user; aiaccount.Controller memenuhinya.
 type Videos interface {
 	VideoGenerations(c *gin.Context)
+	MusicGenerations(c *gin.Context)
 }
 
 // Controller menangani request HTTP untuk proxy.
 type Controller struct {
 	service *Service
 	images  Images // boleh nil (gambar diteruskan polos)
-	videos  Videos // boleh nil (endpoint video tidak tersedia)
+	videos  Videos // boleh nil (endpoint video & musik tidak tersedia)
 }
 
 // NewController membuat controller proxy.
@@ -52,7 +53,8 @@ func NewController(service *Service, images Images, videos Videos) *Controller {
 // Handle menangani semua request /v1/*. POST /v1/chat/completions disisipi
 // skill lebih dulu; POST /v1/images/generations dan /v1/images/edits dibuat
 // dan disimpan ke Galeri; POST /v1/videos/generations dibuat akun AI user (Veo)
-// dan disimpan ke Galeri Video; path lain diteruskan polos ke 9Router.
+// dan disimpan ke Galeri Video; POST /v1/music/generations dibuat akun AI user (Lyria); path lain diteruskan
+// polos ke 9Router.
 func (h *Controller) Handle(c *gin.Context) {
 	// key 9Router milik user wajib untuk semua /v1/*: middleware tidak
 	// memakai key-nya sendiri untuk request client
@@ -81,6 +83,10 @@ func (h *Controller) Handle(c *gin.Context) {
 	}
 	if c.Request.Method == http.MethodPost && c.Param("path") == "/videos/generations" && h.videos != nil {
 		h.videos.VideoGenerations(c)
+		return
+	}
+	if c.Request.Method == http.MethodPost && c.Param("path") == "/music/generations" && h.videos != nil {
+		h.videos.MusicGenerations(c)
 		return
 	}
 

@@ -37,6 +37,7 @@ const (
 	kindText  = "text"
 	kindImage = "image"
 	kindVideo = "video"
+	kindMusic = "music"
 
 	// sesi diperbarui sesering ini supaya tidak kedaluwarsa
 	refreshInterval = 10 * time.Minute
@@ -44,6 +45,7 @@ const (
 	chatCooldown  = time.Hour
 	imageCooldown = time.Hour
 	videoCooldown = 12 * time.Hour
+	musicCooldown = 12 * time.Hour
 	// jeda akun yang sedang dibatasi provider
 	blockedCooldown = 15 * time.Minute
 	// batas waktu satu jawaban chat, satu gambar (generate + unduh), dan satu
@@ -51,6 +53,7 @@ const (
 	chatTimeout  = 3 * time.Minute
 	imageTimeout = 3 * time.Minute
 	videoTimeout = 10 * time.Minute
+	musicTimeout = 5 * time.Minute
 	// batas waktu cek akun dan perbarui sesi
 	checkTimeout = 30 * time.Second
 )
@@ -421,6 +424,7 @@ func (s *Service) cool(acc *Account, kind string, d time.Duration) {
 // kind2col: kolom jeda tiap jenis pemakaian.
 var kind2col = map[string]string{
 	kindText: "chat_cooldown_until", kindImage: "image_cooldown_until", kindVideo: "video_cooldown_until",
+	kindMusic: "music_cooldown_until",
 }
 
 func cooldownUntil(a *Account, kind string) *time.Time {
@@ -429,6 +433,8 @@ func cooldownUntil(a *Account, kind string) *time.Time {
 		return a.ChatCooldownUntil
 	case kindVideo:
 		return a.VideoCooldownUntil
+	case kindMusic:
+		return a.MusicCooldownUntil
 	}
 	return a.ImageCooldownUntil
 }
@@ -517,7 +523,7 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 		}
 		switch {
 		case errors.Is(err, ErrUsageLimit):
-			d := map[string]time.Duration{kindText: chatCooldown, kindImage: imageCooldown, kindVideo: videoCooldown}[kind]
+			d := map[string]time.Duration{kindText: chatCooldown, kindImage: imageCooldown, kindVideo: videoCooldown, kindMusic: musicCooldown}[kind]
 			s.cool(c.acc, kind, d)
 		case errors.Is(err, ErrBlocked):
 			s.cool(c.acc, kind, blockedCooldown)
@@ -719,6 +725,43 @@ func (s *Service) GenerateVideo(ctx context.Context, userID, prompt string, inpu
 	logger.Info("video dibuat", zap.String("file", name), zap.Int("bytes", len(data)),
 		zap.String("provider", c.p.Name), zap.String("account", c.acc.Name), zap.Duration("latency", time.Since(start)))
 	return row, nil
+}
+
+// ---------------------------------------------------------------------------
+// musik
+// ---------------------------------------------------------------------------
+
+// GeneratedMusic adalah satu musik buatan akun AI (tidak disimpan di middleware: langsung dikirim ke pemanggil).
+type GeneratedMusic struct {
+	Data     []byte
+	MIME     string // audio/..., atau video/mp4 bila musiknya diberi gambar sampul
+	Provider string
+	Account  string
+}
+
+// GenerateMusic membuat satu musik instrumental (mis. backsound video) dengan akun AI yang bisa membuat musik.
+func (s *Service) GenerateMusic(ctx context.Context, prompt string) (*GeneratedMusic, error) {
+	ctx, cancel := context.WithTimeout(ctx, musicTimeout)
+	defer cancel()
+	start := time.Now()
+	var data []byte
+	var mime string
+	c, err := s.run(ctx, kindMusic, func(sess Session) error {
+		mm, ok := sess.(musicMaker)
+		if !ok {
+			return ErrUnsupported
+		}
+		var err error
+		data, mime, err = mm.Music(ctx, prompt)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.addUsage(c.acc.ID, "musics")
+	logger.Info("musik dibuat", zap.Int("bytes", len(data)), zap.String("mime", mime),
+		zap.String("provider", c.p.Name), zap.String("account", c.acc.Name), zap.Duration("latency", time.Since(start)))
+	return &GeneratedMusic{Data: data, MIME: mime, Provider: c.p.Name, Account: c.acc.Name}, nil
 }
 
 // Videos mengambil catatan video yang pernah dibuat.

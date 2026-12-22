@@ -15,6 +15,7 @@ import (
 const (
 	maxImageBytes = 30 << 20
 	maxVideoBytes = 300 << 20
+	maxAudioBytes = 60 << 20
 
 	rpcFullImage = "c8o8Fe" // URL gambar ukuran penuh
 )
@@ -28,6 +29,23 @@ func (s *Session) DownloadImage(ctx context.Context, r *Reply, img GeneratedImag
 		start = full + "=d-I?alr=yes"
 	}
 	return s.followMedia(ctx, start, maxImageBytes, "image/")
+}
+
+// DownloadAudio mengunduh musik buatan Gemini (Lyria) dari link-link lampiran jawaban: link pertama yang berujung
+// file audio, atau video MP4 (musik dengan gambar sampul). Link gambar sampul dilewati karena bukan audio.
+func (s *Session) DownloadAudio(ctx context.Context, r *Reply) ([]byte, string, error) {
+	var lastErr error
+	for _, u := range r.Media {
+		data, ctype, err := s.followMediaAny(ctx, u, maxAudioBytes, "audio/", "video/")
+		if err == nil {
+			return data, ctype, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("jawaban Gemini tidak berisi file musik")
+	}
+	return nil, "", lastErr
 }
 
 func (s *Session) fullImageURL(ctx context.Context, r *Reply, img GeneratedImage) (string, error) {
@@ -90,6 +108,21 @@ func (s *Session) batch(ctx context.Context, rpcID, payload string) (string, err
 // berikutnya sebagai teks, sampai yang terakhir berisi file. Lompatan
 // gg-dl yang ditolak dicoba lagi dengan akhiran =d-I.
 func (s *Session) followMedia(ctx context.Context, start string, limit int64, want string) ([]byte, error) {
+	data, _, err := s.followMediaAny(ctx, start, limit, want)
+	return data, err
+}
+
+// followMediaAny seperti followMedia, menerima beberapa awalan tipe file dan mengembalikan tipe yang didapat.
+func (s *Session) followMediaAny(ctx context.Context, start string, limit int64, wants ...string) ([]byte, string, error) {
+	want := strings.Join(wants, " atau ")
+	accept := func(ctype string) bool {
+		for _, w := range wants {
+			if strings.HasPrefix(ctype, w) {
+				return true
+			}
+		}
+		return false
+	}
 	next := start
 	seen := map[string]bool{}
 	for hop := 0; hop < 8 && next != "" && !seen[next]; hop++ {
@@ -110,8 +143,8 @@ func (s *Session) followMedia(ctx context.Context, start string, limit int64, wa
 				lastErr = fmt.Errorf("CDN Google menjawab %d", status)
 				continue
 			}
-			if strings.HasPrefix(ctype, want) {
-				return data, nil
+			if accept(ctype) {
+				return data, ctype, nil
 			}
 			if t := strings.TrimSpace(string(data)); strings.HasPrefix(t, "http") {
 				next = strings.Fields(t)[0]
@@ -120,10 +153,10 @@ func (s *Session) followMedia(ctx context.Context, start string, limit int64, wa
 			lastErr = fmt.Errorf("CDN Google mengirim %s, bukan %s", ctype, want)
 		}
 		if next == "" && lastErr != nil {
-			return nil, fmt.Errorf("unduh dari Gemini gagal: %w", lastErr)
+			return nil, "", fmt.Errorf("unduh dari Gemini gagal: %w", lastErr)
 		}
 	}
-	return nil, errors.New("unduh dari Gemini gagal: rantai URL tidak berujung ke file")
+	return nil, "", errors.New("unduh dari Gemini gagal: rantai URL tidak berujung ke file")
 }
 
 // fetchMedia mengambil satu URL CDN dengan cookie login saja (ke semua host).
@@ -157,8 +190,8 @@ func (s *Session) fetchMedia(ctx context.Context, u string, limit int64) (int, s
 		return 0, "", nil, errors.New("file dari Gemini terlalu besar")
 	}
 	ctype := http.DetectContentType(data)
-	if h := resp.Header.Get("Content-Type"); strings.HasPrefix(h, "video/") {
-		ctype = h // DetectContentType tidak selalu mengenali mp4
+	if h := resp.Header.Get("Content-Type"); strings.HasPrefix(h, "video/") || strings.HasPrefix(h, "audio/") {
+		ctype = h // DetectContentType tidak selalu mengenali mp4 / m4a
 	}
 	return resp.StatusCode, ctype, data, nil
 }

@@ -30,6 +30,11 @@ type Reply struct {
 	Text   string
 	Images []GeneratedImage
 	Videos []GeneratedVideo
+	// Media: semua link file di bagian lampiran jawaban (gambar, video, musik, sampul). Musik Lyria belum punya
+	// posisi pasti di jawaban, jadi pemanggil mencoba link-link ini satu per satu (lihat Session.DownloadAudio)
+	Media []string
+	// rich: bagian lampiran mentah, untuk dicatat bila hasil yang diminta tidak ditemukan
+	rich any
 
 	// pengenal percakapan, dibutuhkan untuk mengambil gambar ukuran penuh
 	cid, rid, rcid string
@@ -47,6 +52,9 @@ type GeneratedVideo struct {
 	URL       string
 	Thumbnail string
 }
+
+// reMediaURL mengenali link file buatan Gemini di bagian lampiran jawaban.
+var reMediaURL = regexp.MustCompile(`^https://[^\s"]*(googleusercontent\.com|usercontent\.google\.com|googlevideo\.com)/`)
 
 // placeholder link yang Gemini sisipkan di teks sebagai tempat lampiran
 var reArtifact = regexp.MustCompile(`https?://googleusercontent\.com/\S+\s*`)
@@ -190,6 +198,10 @@ func fillCandidate(r *Reply, c any) {
 		r.Text = t
 	}
 	rich := at(c, 12)
+	if rich != nil {
+		r.rich = rich
+		r.Media = mediaURLs(rich, r.Media[:0])
+	}
 	if imgs := list(field(rich, 7), 0); len(imgs) > 0 {
 		r.Images = r.Images[:0]
 		for _, g := range imgs {
@@ -205,6 +217,39 @@ func fillCandidate(r *Reply, c any) {
 			r.Videos = []GeneratedVideo{{URL: u, Thumbnail: th}}
 		}
 	}
+}
+
+// mediaURLs mengumpulkan link file (unik, urut kemunculan) dari bagian lampiran jawaban.
+func mediaURLs(v any, out []string) []string {
+	switch t := v.(type) {
+	case string:
+		if reMediaURL.MatchString(t) {
+			for _, u := range out {
+				if u == t {
+					return out
+				}
+			}
+			out = append(out, t)
+		}
+	case []any:
+		for _, e := range t {
+			out = mediaURLs(e, out)
+		}
+	case map[string]any:
+		for _, e := range t {
+			out = mediaURLs(e, out)
+		}
+	}
+	return out
+}
+
+// RichDump adalah bagian lampiran jawaban dalam JSON (dipotong), untuk log saat hasilnya tidak dikenali.
+func (r *Reply) RichDump(limit int) string {
+	b, _ := json.Marshal(r.rich)
+	if len(b) > limit {
+		b = b[:limit]
+	}
+	return string(b)
 }
 
 func replyError(code int) error {
