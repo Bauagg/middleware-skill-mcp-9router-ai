@@ -1,5 +1,5 @@
 # CI/CD environment PRODUCTION (branch `production` + tag rilis) — middleware-skill-ai (Go).
-# Domain: https://middleware-ai.athenastudio.my.id
+# Domain: https://middleware-ai-be.athenastudio.my.id
 #
 #   Pull request ke production -> CI saja: gofmt + go vet + go build + cek ketiga Dockerfile bisa
 #                                 di-build. Tidak ada yang di-push/deploy — PR gagal = jangan di-merge.
@@ -152,7 +152,7 @@ jobs:
     # Bisa diberi persetujuan manual: Settings -> Environments -> production -> Required reviewers.
     environment:
       name: production
-      url: https://middleware-ai.athenastudio.my.id
+      url: https://middleware-ai-be.athenastudio.my.id
     permissions:
       contents: read
       packages: read

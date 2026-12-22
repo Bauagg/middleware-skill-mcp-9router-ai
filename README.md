@@ -138,7 +138,7 @@ Deploy otomatis lewat GitHub Actions ([`docs/14-ci-cd.md`](docs/14-ci-cd.md)):
 | Workflow | Pemicu | Deploy ke |
 |---|---|---|
 | `.github/workflows/dev_go.yml` | push / merge ke `main` | folder dev di VPS, port `127.0.0.1:4100`, container `middleware-skill-ai-dev` |
-| `.github/workflows/prod_go.yml` | tag `vX.Y.Z` dari branch `production` | folder prod, port `127.0.0.1:4000`, container `middleware-skill-ai`, domain `middleware-ai.athenastudio.my.id` |
+| `.github/workflows/prod_go.yml` | tag `vX.Y.Z` dari branch `production` | folder prod, port `127.0.0.1:4000`, container `middleware-skill-ai`, domain `middleware-ai-be.athenastudio.my.id` |
 
 Setiap run: `gofmt` + `go vet` + `go build`, build 3 image ke GHCR (`middleware-skill-ai`, `-login-browser`, `-mcp-runner`), kirim `docker-compose.yml`/`mcp.json`/setting SearXNG ke VPS, `docker compose pull && up -d`, lalu cek `/health`. Rahasia aplikasi hanya di `.env.docker` di VPS.
 
