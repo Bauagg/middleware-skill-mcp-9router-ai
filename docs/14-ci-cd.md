@@ -8,7 +8,7 @@ Dua workflow, polanya sama dengan repo lain di VPS yang sama (backend Rust, API 
 | Pemicu cek saja | pull request ke `main` | pull request ke `production` |
 | Tag image | `dev` + `sha-xxxxxxx` | `vX.Y.Z` (tanpa `latest`) |
 | Folder di VPS | secret `DEV_VPS_APP_DIR` (mis. `/root/app/middleware-skill-ai-dev`) | secret `PROD_VPS_APP_DIR` (mis. `/root/app/middleware-skill-ai-prod`) |
-| Domain | mis. `dev-middleware-ai.athenastudio.my.id` | `middleware-ai.athenastudio.my.id` |
+| Domain | `middleware-ai-dev.athenastudio.my.id` | `middleware-ai.athenastudio.my.id` |
 | Container | `middleware-skill-ai-dev` (+ `-searxng`, `-docker-proxy`, `-login-browser`) | `middleware-skill-ai` (+ sama) |
 | Port di VPS (127.0.0.1) | `4100` | `4000` |
 | Awalan container MCP dari GitHub | `mcpx-dev-` | `mcpx-` |
@@ -74,7 +74,7 @@ Yang **wajib berbeda** antara dev dan prod di `.env.docker`:
 
 | Variabel | Catatan |
 |---|---|
-| `BASE_URL` | `https://middleware-ai.athenastudio.my.id` (prod), `https://dev-middleware-ai.athenastudio.my.id` (dev). Dipakai untuk link gambar, login MCP, dan form data rahasia. |
+| `BASE_URL` | `https://middleware-ai.athenastudio.my.id` (prod), `https://middleware-ai-dev.athenastudio.my.id` (dev). Dipakai untuk link gambar, login MCP, dan form data rahasia. |
 | `DB_NAME` | database terpisah, mis. `middleware_skill_ai` (prod) dan `middleware_skill_ai_dev` (dev) |
 | `REDIS_DB` | nomor DB Redis berbeda (mis. prod `0`, dev `1`), atau Redis terpisah |
 | `API_KEYS`, `JWT_SECRET`, `MCP_TOKEN_KEY`, `SEARXNG_SECRET` | buat baru per environment: `openssl rand -hex 32` |
@@ -87,13 +87,13 @@ Lainnya:
 
 ### 4. Domain di Nginx Proxy Manager
 
-DNS: buat record `A` `middleware-ai.athenastudio.my.id` (dan `dev-middleware-ai...`) ke IP VPS.
+DNS: buat record `A` `middleware-ai.athenastudio.my.id` (dan `middleware-ai-dev.athenastudio.my.id`) ke IP VPS.
 
 Di Nginx Proxy Manager → **Proxy Hosts → Add Proxy Host**:
 
 | Isian | Prod | Dev |
 |---|---|---|
-| Domain Names | `middleware-ai.athenastudio.my.id` | `dev-middleware-ai.athenastudio.my.id` |
+| Domain Names | `middleware-ai.athenastudio.my.id` | `middleware-ai-dev.athenastudio.my.id` |
 | Forward Hostname | `middleware-skill-ai` | `middleware-skill-ai-dev` |
 | Forward Port | `4000` | `4000` |
 | Websockets Support | **ON** (layar login akun AI lewat noVNC) | **ON** |
