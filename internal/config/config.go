@@ -185,6 +185,7 @@ type MCPConfig struct {
 	DockerHost         string        // MCP_DOCKER_HOST: alamat Docker API (kosong = fitur mati)
 	DockerNetwork      string        // MCP_DOCKER_NETWORK: network khusus container MCP
 	RunnerImage        string        // MCP_RUNNER_IMAGE: image runner (git, Node, Python, supergateway)
+	ContainerPrefix    string        // MCP_CONTAINER_PREFIX: awalan nama container MCP (dev & prod 1 VPS wajib beda)
 	RunnerPublishHost  string        // MCP_RUNNER_PUBLISH_HOST: mis. 127.0.0.1 bila middleware tidak di Docker
 	RunnerMemoryMB     int           // MCP_RUNNER_MEMORY_MB: batas memori per container
 	RunnerCPUs         float64       // MCP_RUNNER_CPUS: batas CPU per container
@@ -535,6 +536,7 @@ func loadMCPConfig() (MCPConfig, error) {
 	c.DockerHost = strings.TrimSpace(getEnv("MCP_DOCKER_HOST", ""))
 	c.DockerNetwork = strings.TrimSpace(getEnv("MCP_DOCKER_NETWORK", "middleware_mcp_net"))
 	c.RunnerImage = strings.TrimSpace(getEnv("MCP_RUNNER_IMAGE", "middleware-mcp-runner:latest"))
+	c.ContainerPrefix = strings.TrimSpace(getEnv("MCP_CONTAINER_PREFIX", "mcpx-"))
 	c.RunnerPublishHost = strings.TrimSpace(getEnv("MCP_RUNNER_PUBLISH_HOST", ""))
 	if c.RunnerMemoryMB, err = getEnvInt("MCP_RUNNER_MEMORY_MB", 1024); err != nil {
 		return c, err

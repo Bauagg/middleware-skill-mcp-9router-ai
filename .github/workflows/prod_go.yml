@@ -1,0 +1,261 @@
+# CI/CD environment PRODUCTION (branch `production` + tag rilis) — middleware-skill-ai (Go).
+# Domain: https://middleware-ai.athenastudio.my.id
+#
+#   Pull request ke production -> CI saja: gofmt + go vet + go build + cek ketiga Dockerfile bisa
+#                                 di-build. Tidak ada yang di-push/deploy — PR gagal = jangan di-merge.
+#   Push tag rilis vX.Y.Z      -> pastikan commit tag ada di branch `production`, lalu CI, build
+#                                 3 image & push ke GHCR (tag vX.Y.Z), deploy ke VPS prod, cek
+#                                 /health, dan buat GitHub Release.
+#
+# Cara rilis (setelah PR main -> production di-merge):
+#   git checkout production && git pull
+#   git tag v1.0.0 && git push origin v1.0.0
+#
+# Secrets: dev & prod ada di VPS yang sama, jadi koneksi SSH memakai secret dev yang sudah ada
+# (DEV_VPS_HOST, DEV_VPS_USER, DEV_VPS_SSH_KEY, DEV_VPS_PORT). Khusus prod cukup 1 secret:
+#   PROD_VPS_APP_DIR   folder middleware prod di VPS, berisi .env.docker
+#                      (mis. /root/app/middleware-skill-ai-prod)
+# Kalau suatu saat prod pindah ke VPS lain, ganti referensi DEV_VPS_* di file ini ke PROD_VPS_*.
+# Push/pull GHCR memakai GITHUB_TOKEN bawaan — tidak perlu secret tambahan.
+
+name: Prod - Go CI/CD
+
+on:
+  pull_request:
+    branches: ["production"]
+  push:
+    tags: ["v*.*.*"]
+
+# Rilis tidak dibatalkan di tengah jalan (deploy prod setengah jadi berbahaya); antre satu per satu.
+concurrency:
+  group: prod-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_PREFIX: ghcr.io/bauagg/middleware-skill-ai
+  # Variabel compose environment prod (ditulis ke file .env di PROD_VPS_APP_DIR), beda dengan dev.
+  COMPOSE_PROJECT_NAME: middleware-skill-ai
+  CONTAINER_PREFIX: middleware-skill-ai
+  APP_PORT: "4000"
+  MCP_CONTAINER_PREFIX: mcpx-
+
+jobs:
+  # -------------------------------------------------------------------------------------------
+  # 0. Tag rilis hanya sah kalau commit-nya sudah ada di branch production (sudah lewat PR).
+  # -------------------------------------------------------------------------------------------
+  guard:
+    name: Cek tag dari branch production
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Commit tag harus ada di production
+        run: |
+          git fetch origin production
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/production; then
+            echo "::error::Tag ${GITHUB_REF_NAME} menunjuk commit yang belum ada di branch production. Merge dulu ke production, lalu buat tag dari sana."
+            exit 1
+          fi
+          echo "OK: ${GITHUB_REF_NAME} (${GITHUB_SHA::7}) ada di branch production"
+
+  # -------------------------------------------------------------------------------------------
+  # 1. CI: kode harus rapi (gofmt), lolos go vet, dan bisa di-build.
+  # -------------------------------------------------------------------------------------------
+  check:
+    name: Format, vet & build
+    needs: guard
+    # Jalan untuk PR (guard dilewati) maupun tag (guard harus lolos).
+    if: always() && (needs.guard.result == 'success' || needs.guard.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l cmd internal)
+          if [ -n "$unformatted" ]; then
+            echo "::error::File berikut belum di-gofmt (jalankan: gofmt -w cmd internal):"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build
+        run: go build -o /dev/null ./cmd/server
+
+  # -------------------------------------------------------------------------------------------
+  # 2. 3 image Docker. PR: hanya dicek bisa di-build. Tag rilis: push ke GHCR (vX.Y.Z).
+  # -------------------------------------------------------------------------------------------
+  image:
+    name: Image ${{ matrix.name }}
+    needs: check
+    if: always() && needs.check.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: app
+            suffix: ""
+            context: .
+          - name: login-browser
+            suffix: "-login-browser"
+            context: docker/login-browser
+          - name: mcp-runner
+            suffix: "-mcp-runner"
+            context: docker/mcp-runner
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: ${{ github.event_name == 'push' }}
+          # Prod murni berdasarkan versi: 1 tag = 1 image (v1.0.0, v1.0.1, ...), tidak ada `latest`.
+          tags: ${{ env.IMAGE_PREFIX }}${{ matrix.suffix }}:${{ github.event_name == 'push' && github.ref_name || 'pr-check' }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
+
+  # -------------------------------------------------------------------------------------------
+  # 3. Deploy ke VPS prod (hanya tag rilis).
+  # -------------------------------------------------------------------------------------------
+  deploy:
+    name: Deploy production
+    needs: image
+    if: always() && needs.image.result == 'success' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # Bisa diberi persetujuan manual: Settings -> Environments -> production -> Required reviewers.
+    environment:
+      name: production
+      url: https://middleware-ai.athenastudio.my.id
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cek secret SSH
+        env:
+          SSH_KEY: ${{ secrets.DEV_VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.DEV_VPS_HOST }}
+          VPS_USER: ${{ secrets.DEV_VPS_USER }}
+          APP_DIR: ${{ secrets.PROD_VPS_APP_DIR }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ -n "$VPS_HOST" ] || fail "Secret DEV_VPS_HOST kosong / tidak ditemukan"
+          [ -n "$VPS_USER" ] || fail "Secret DEV_VPS_USER kosong / tidak ditemukan"
+          [ -n "$APP_DIR" ]  || fail "Secret PROD_VPS_APP_DIR kosong / tidak ditemukan"
+          [ -n "$SSH_KEY" ]  || fail "Secret DEV_VPS_SSH_KEY kosong / tidak ditemukan"
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > "$RUNNER_TEMP/deploy_key"
+          chmod 600 "$RUNNER_TEMP/deploy_key"
+          head -1 "$RUNNER_TEMP/deploy_key" | grep -q -- "-----BEGIN" \
+            || fail "DEV_VPS_SSH_KEY tidak diawali baris -----BEGIN OPENSSH PRIVATE KEY-----"
+          grep -q -- "-----END" "$RUNNER_TEMP/deploy_key" \
+            || fail "DEV_VPS_SSH_KEY tidak diakhiri baris -----END OPENSSH PRIVATE KEY-----"
+          ssh-keygen -lf "$RUNNER_TEMP/deploy_key" \
+            || fail "DEV_VPS_SSH_KEY bukan private key yang valid"
+          rm -f "$RUNNER_TEMP/deploy_key"
+
+      - name: Kirim file compose ke VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.DEV_VPS_HOST }}
+          username: ${{ secrets.DEV_VPS_USER }}
+          key: ${{ secrets.DEV_VPS_SSH_KEY }}
+          port: ${{ secrets.DEV_VPS_PORT || 22 }}
+          source: docker-compose.yml,mcp.json,searxng/settings.yml
+          target: ${{ secrets.PROD_VPS_APP_DIR }}
+
+      - name: Pull image & restart middleware
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          IMAGE_TAG: ${{ github.ref_name }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_DIR: ${{ secrets.PROD_VPS_APP_DIR }}
+          COMPOSE_PROJECT_NAME: ${{ env.COMPOSE_PROJECT_NAME }}
+          CONTAINER_PREFIX: ${{ env.CONTAINER_PREFIX }}
+          APP_PORT: ${{ env.APP_PORT }}
+          MCP_CONTAINER_PREFIX: ${{ env.MCP_CONTAINER_PREFIX }}
+        with:
+          host: ${{ secrets.DEV_VPS_HOST }}
+          username: ${{ secrets.DEV_VPS_USER }}
+          key: ${{ secrets.DEV_VPS_SSH_KEY }}
+          port: ${{ secrets.DEV_VPS_PORT || 22 }}
+          command_timeout: 20m
+          envs: IMAGE_TAG,GHCR_USER,GHCR_TOKEN,APP_DIR,COMPOSE_PROJECT_NAME,CONTAINER_PREFIX,APP_PORT,MCP_CONTAINER_PREFIX
+          script: |
+            set -e
+            cd "$APP_DIR"
+            test -f .env.docker || { echo ".env.docker belum ada di $APP_DIR (salin dari .env.example lalu isi)"; exit 1; }
+            SEARX=$(grep -E '^SEARXNG_SECRET=' .env.docker | tail -1 | cut -d= -f2- | tr -d '\r')
+            [ -n "$SEARX" ] || { echo "SEARXNG_SECRET belum diisi di .env.docker"; exit 1; }
+            umask 077
+            printf 'COMPOSE_PROJECT_NAME=%s\nIMAGE_TAG=%s\nCONTAINER_PREFIX=%s\nAPP_PORT=%s\nMCP_CONTAINER_PREFIX=%s\nSEARXNG_SECRET=%s\n' \
+              "$COMPOSE_PROJECT_NAME" "$IMAGE_TAG" "$CONTAINER_PREFIX" "$APP_PORT" "$MCP_CONTAINER_PREFIX" "$SEARX" > .env
+            chmod 600 .env.docker
+            for net in proxy-net data-net; do docker network inspect "$net" >/dev/null 2>&1 || docker network create "$net"; done
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            docker compose pull
+            docker compose up -d --no-build --remove-orphans
+            docker logout ghcr.io
+            docker image prune -f
+            for i in $(seq 1 60); do
+              if curl -fsS "http://127.0.0.1:${APP_PORT}/health" >/dev/null 2>&1; then
+                echo "middleware sehat (http://127.0.0.1:${APP_PORT}/health)"
+                docker compose ps
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "middleware tidak menjawab /health dalam 5 menit"
+            docker compose ps
+            docker compose logs --tail 80 middleware
+            exit 1
+
+  # -------------------------------------------------------------------------------------------
+  # 4. GitHub Release untuk tag ini (catatan rilis otomatis dari commit/PR sejak rilis sebelumnya).
+  # -------------------------------------------------------------------------------------------
+  release:
+    name: GitHub Release
+    needs: deploy
+    if: always() && needs.deploy.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            Image:
+            - `ghcr.io/bauagg/middleware-skill-ai:${{ github.ref_name }}`
+            - `ghcr.io/bauagg/middleware-skill-ai-login-browser:${{ github.ref_name }}`
+            - `ghcr.io/bauagg/middleware-skill-ai-mcp-runner:${{ github.ref_name }}`

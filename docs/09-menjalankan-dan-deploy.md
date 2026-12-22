@@ -1,5 +1,7 @@
 # 9. Menjalankan, deploy, dan masalah umum
 
+> **Deploy otomatis:** GitHub Actions dev (push `main`) dan prod (tag `vX.Y.Z`) ke VPS, dengan `.env.docker` di VPS. Lihat [CI/CD](14-ci-cd.md). Bagian di bawah untuk menjalankan manual.
+
 ## Menjalankan di komputer lokal
 
 ```bash

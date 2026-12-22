@@ -52,9 +52,13 @@ import (
 	"github.com/Bauagg/middleware-skill-ai/internal/pkg/userctx"
 )
 
+// containerPref adalah awalan nama container MCP (mcpx-<nama>). Bisa diganti
+// lewat Options.ContainerPrefix supaya dev dan prod di satu VPS tidak berebut
+// nama container yang sama; diisi sekali saat NewService (satu service per proses).
+var containerPref = "mcpx-"
+
 const (
 	containerPort  = 8000
-	containerPref  = "mcpx-"
 	markerFile     = ".mdw-source.json"
 	envLinkTTL     = 24 * time.Hour
 	readmeRunes    = 6000
@@ -130,6 +134,9 @@ type Options struct {
 	StartTimeout time.Duration // batas waktu clone + install + siap
 	BaseURL      string        // alamat publik middleware (link form)
 	LinkKey      []byte        // kunci tanda tangan link form
+	// ContainerPrefix: awalan nama container MCP ("" = mcpx-). Dev dan prod di
+	// VPS yang sama wajib berbeda, mis. mcpx-dev- dan mcpx-.
+	ContainerPrefix string
 }
 
 // Service mengelola pemasangan MCP dari GitHub.
@@ -149,6 +156,9 @@ type Service struct {
 
 // NewService membuat Service.
 func NewService(repo *Repository, docker Containers, src Source, reg Registrar, box *secretbox.Box, opt Options) *Service {
+	if p := strings.TrimSpace(opt.ContainerPrefix); p != "" {
+		containerPref = p
+	}
 	return &Service{repo: repo, docker: docker, src: src, reg: reg, box: box, opt: opt, probe: probeMCP}
 }
 

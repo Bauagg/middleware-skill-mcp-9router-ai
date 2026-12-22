@@ -27,6 +27,7 @@ Bagi client, middleware ini terlihat sama persis seperti 9Router (format OpenAI)
 | 11 | [Gambar lewat chat](11-gambar.md) | Tool bawaan `generate_image`: chat "buatkan gambar ..." menghasilkan gambar yang tampil di jawaban |
 | 12 | [Akun, login, dan role](12-akun-dan-login.md) | Register/login/refresh token, role admin dan user, siapa melihat data siapa |
 | 13 | [Pasang MCP dari GitHub](13-pasang-mcp-dari-github.md) | Chat "pasangkan repo ini jadi MCP": analisis, persetujuan admin, data rahasia lewat form, container Docker terpisah |
+| 14 | [CI/CD](14-ci-cd.md) | GitHub Actions dev (`main`) & prod (tag `vX.Y.Z`): build 3 image ke GHCR, deploy ke VPS lewat SSH, domain di Nginx Proxy Manager |
 
 ## Ringkasan cepat
 

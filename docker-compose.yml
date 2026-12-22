@@ -1,22 +1,47 @@
-# Middleware skill untuk 9Router, dijalankan di VPS.
+# Middleware skill untuk 9Router (+ SearXNG, proxy Docker API, browser login, image runner MCP).
 #
-#   docker compose up -d --build     # build dari kode di folder ini lalu jalankan
-#   docker compose pull && docker compose up -d   # bila image dibuat CI/CD (DOCKER_IMAGE)
-#   docker compose logs -f middleware
+#   cp .env.example .env.docker             # isi DB, Redis, API_KEYS, JWT_SECRET, MCP_TOKEN_KEY, ...
+#   docker network create proxy-net && docker network create data-net   # sekali saja
 #
-# Konfigurasi diambil dari .env di folder yang sama (lihat docs/08-konfigurasi.md).
+# VPS: dijalankan CI/CD (.github/workflows/dev_go.yml & prod_go.yml), tanpa build:
+#   docker compose pull && docker compose up -d --no-build
+#
+# Laptop / server kosong (build dari kode di folder ini):
+#   docker compose up -d --build
+#
+# Laptop, middleware lewat `go run` (hanya browser login + SearXNG di Docker, port dibuka di 127.0.0.1):
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d login-browser searxng
+#
+# Dev & prod bisa jalan berdampingan di 1 VPS (folder berbeda). Pembedanya di file `.env` (bukan
+# `.env.docker`) di folder yang sama, ditulis otomatis oleh CI/CD saat deploy:
+#   COMPOSE_PROJECT_NAME  nama project compose (volume terpisah per environment)
+#   IMAGE_TAG             tag image GHCR yang dijalankan (dev: sha-xxxxxxx, prod: v1.2.3)
+#   CONTAINER_PREFIX      awalan nama container & network MCP (dev: middleware-skill-ai-dev)
+#   APP_PORT              port middleware di 127.0.0.1 VPS (dev: 4100, prod: 4000)
+#   MCP_CONTAINER_PREFIX  awalan container MCP dari GitHub (dev: mcpx-dev-, prod: mcpx-)
+#   SEARXNG_SECRET        disalin dari .env.docker (dibutuhkan saat compose membaca file ini)
 
 name: middleware-skill-ai
 
+# Batas log per container: maks 3 file x 10 MB, yang lama otomatis terhapus: disk tidak penuh.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   middleware:
+    # Lokal: `docker compose up -d --build` membangun dari Dockerfile.
+    # VPS: CI/CD menarik image jadi dari GHCR tanpa build.
     build: .
-    image: ${DOCKER_IMAGE:-middleware-skill-ai:latest}
-    container_name: middleware-skill-ai
+    image: ghcr.io/bauagg/middleware-skill-ai:${IMAGE_TAG:-dev}
+    container_name: ${CONTAINER_PREFIX:-middleware-skill-ai}
     restart: unless-stopped
 
-    env_file: .env
-    # nilai berikut selalu menang atas .env, supaya isi .env untuk development
+    # rahasia & konfigurasi aplikasi (DB, Redis, API_KEYS, JWT_SECRET, BASE_URL, ...): hanya di VPS
+    env_file: .env.docker
+    # nilai berikut selalu menang atas .env.docker, supaya isi untuk development
     # (APP_ENV=development, PATH_FILE_UPLOAD=skills, ...) tidak terbawa ke container
     environment:
       APP_ENV: production
@@ -28,21 +53,21 @@ services:
       IMAGE_PATH: /app/images
       WEB_SEARCH_URL: http://searxng:8080
       # pasang MCP dari GitHub: Docker API lewat proxy yang hanya membuka urusan
-      # container, dan container MCP di network khusus middleware_mcp_net
+      # container, dan container MCP di network khusus environment ini
       MCP_DOCKER_HOST: tcp://docker-proxy:2375
-      MCP_DOCKER_NETWORK: middleware_mcp_net
+      MCP_DOCKER_NETWORK: ${CONTAINER_PREFIX:-middleware-skill-ai}_mcp_net
+      MCP_RUNNER_IMAGE: ghcr.io/bauagg/middleware-skill-ai-mcp-runner:${IMAGE_TAG:-dev}
+      MCP_CONTAINER_PREFIX: ${MCP_CONTAINER_PREFIX:-mcpx-}
       MCP_REPOS_PATH: /app/open_source_mcp
       MCP_RUNNER_PUBLISH_HOST: ""
 
-    # API /api/* tidak memakai autentikasi, jadi bawaannya hanya bisa diakses
-    # dari VPS sendiri (127.0.0.1); buka ke publik lewat NGINX. Ubah lewat
-    # DOCKER_PORT_BIND di .env (mis. 0.0.0.0:4000 untuk membuka langsung).
+    # Hanya bisa diakses dari VPS itu sendiri (cek kesehatan saat deploy). Domain publik
+    # diteruskan Nginx Proxy Manager lewat network proxy-net ke <CONTAINER_PREFIX>:4000.
     ports:
-      - "${DOCKER_PORT_BIND:-127.0.0.1:4000}:4000"
+      - "127.0.0.1:${APP_PORT:-4000}:4000"
 
     # di Linux, host.docker.internal tidak ada otomatis; baris ini membuatnya
-    # menunjuk ke VPS, supaya REDIS_ADDR=host.docker.internal:6379 dan DB di
-    # VPS yang sama bisa dijangkau dari container
+    # menunjuk ke VPS, untuk DB/Redis yang port-nya dibuka di host
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -60,45 +85,36 @@ services:
         condition: service_started
       docker-proxy:
         condition: service_started
-      # image runner harus sudah dibangun sebelum MCP pertama dijalankan
+      # image runner harus sudah ada sebelum MCP pertama dijalankan
       mcp-runner:
         condition: service_completed_successfully
 
-    # default: searxng dan internet; mcp_net: menjangkau container MCP;
-    # docker_api: satu-satunya jalan ke Docker (lewat proxy)
+    # default: searxng, browser login & internet; mcp_net: menjangkau container MCP;
+    # docker_api: satu-satunya jalan ke Docker (lewat proxy); proxy-net: dijangkau Nginx
+    # Proxy Manager; data-net: menjangkau Postgres & Redis di VPS
     networks:
       - default
       - mcp_net
       - docker_api
+      - proxy-net
+      - data-net
 
     # server diberi waktu menyelesaikan request yang sedang berjalan (termasuk
     # streaming) dan menulis sisa log pemakaian sebelum dihentikan paksa
     stop_grace_period: 30s
-
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *default-logging
 
   # mesin pencari untuk tool web_search (gratis, tanpa API key). Tidak dibuka ke
   # publik: middleware memanggilnya lewat jaringan Docker (http://searxng:8080).
-  # Port 127.0.0.1:8888 hanya untuk cek dari VPS sendiri.
   searxng:
     image: searxng/searxng:latest
-    container_name: middleware-searxng
+    container_name: ${CONTAINER_PREFIX:-middleware-skill-ai}-searxng
     restart: unless-stopped
     environment:
-      SEARXNG_SECRET: ${SEARXNG_SECRET:?isi SEARXNG_SECRET di .env}
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?isi SEARXNG_SECRET di .env.docker}
     volumes:
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
-    ports:
-      - "127.0.0.1:8888:8080"
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *default-logging
 
   # proxy Docker API untuk middleware: hanya membuka urusan container (buat,
   # jalankan, hentikan, hapus, periksa, log). Exec, image, volume, network,
@@ -107,7 +123,7 @@ services:
   # internal: tidak bisa diakses dari luar maupun dari container MCP.
   docker-proxy:
     image: tecnativa/docker-socket-proxy:latest
-    container_name: middleware-docker-proxy
+    container_name: ${CONTAINER_PREFIX:-middleware-skill-ai}-docker-proxy
     restart: unless-stopped
     environment:
       CONTAINERS: 1
@@ -119,39 +135,27 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
       - docker_api
-    logging:
-      driver: json-file
-      options:
-        max-size: "5m"
-        max-file: "2"
+    logging: *default-logging
 
   # browser untuk login akun AI (Google, ChatGPT, ...) dari halaman "Akun AI" FE: layarnya
   # tampil di FE lewat noVNC (diteruskan middleware), sesinya diambil middleware
   # lewat DevTools lalu jendela login dibuang. Hanya di network default (tidak
-  # terjangkau container MCP); port hanya dibuka di 127.0.0.1 untuk middleware
-  # yang dijalankan di luar Docker (go run di laptop).
+  # terjangkau container MCP). Middleware menjangkaunya lewat nama service login-browser.
   login-browser:
     build: ./docker/login-browser
-    image: middleware-login-browser:latest
-    container_name: login-browser
+    image: ghcr.io/bauagg/middleware-skill-ai-login-browser:${IMAGE_TAG:-dev}
+    container_name: ${CONTAINER_PREFIX:-middleware-skill-ai}-login-browser
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:9333:9333" # DevTools
-      - "127.0.0.1:6090:6090" # noVNC (websockify)
     shm_size: 256m
     mem_limit: 1g
-    logging:
-      driver: json-file
-      options:
-        max-size: "5m"
-        max-file: "2"
+    logging: *default-logging
 
-  # hanya membangun image runner untuk MCP dari GitHub (git, Node 22, pnpm,
+  # hanya menyiapkan image runner untuk MCP dari GitHub (git, Node 22, pnpm,
   # Python, uv, supergateway), lalu langsung selesai. Container MCP dibuat
-  # middleware dari image ini.
+  # middleware dari image ini (MCP_RUNNER_IMAGE di atas).
   mcp-runner:
     build: ./docker/mcp-runner
-    image: ${MCP_RUNNER_IMAGE:-middleware-mcp-runner:latest}
+    image: ghcr.io/bauagg/middleware-skill-ai-mcp-runner:${IMAGE_TAG:-dev}
     command: ["true"]
     restart: "no"
     network_mode: none
@@ -159,12 +163,22 @@ services:
 networks:
   default:
   # container MCP dari GitHub hanya tersambung ke network ini (bukan ke
-  # default/docker_api), jadi tidak bisa menjangkau searxng atau Docker API
+  # default/docker_api), jadi tidak bisa menjangkau searxng atau Docker API.
+  # Namanya per environment supaya dev & prod di 1 VPS terpisah.
   mcp_net:
-    name: middleware_mcp_net
+    name: ${CONTAINER_PREFIX:-middleware-skill-ai}_mcp_net
     driver: bridge
   docker_api:
     internal: true
+  # dibuat sekali di VPS (CI/CD membuatnya bila belum ada):
+  #   proxy-net : Nginx Proxy Manager + container web/API tiap aplikasi
+  #   data-net  : Postgres + Redis + container aplikasi yang butuh database
+  proxy-net:
+    name: proxy-net
+    external: true
+  data-net:
+    name: data-net
+    external: true
 
 volumes:
   skills_data:

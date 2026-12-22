@@ -1,0 +1,18 @@
+# Tambahan untuk laptop: middleware dijalankan lewat `go run`, sedangkan browser login dan
+# SearXNG tetap di Docker. Port dibuka di 127.0.0.1 supaya bisa dijangkau dari luar Docker.
+# Tidak dipakai di VPS (di sana dev & prod akan berebut port yang sama).
+#
+#   docker network create proxy-net && docker network create data-net   # sekali saja
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build login-browser searxng
+#
+# Di .env laptop: WEB_SEARCH_URL=http://localhost:8888
+
+services:
+  login-browser:
+    ports:
+      - "127.0.0.1:9333:9333" # DevTools
+      - "127.0.0.1:6090:6090" # noVNC (websockify)
+
+  searxng:
+    ports:
+      - "127.0.0.1:8888:8080"

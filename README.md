@@ -131,18 +131,26 @@ Variabel wajib di `.env`: `DB_*`, `REDIS_ADDR`, `API_KEYS` (secret aplikasi piha
 karakter), dan `JWT_SECRET` (min. 32 karakter). `MCP_TOKEN_KEY` dibutuhkan untuk login MCP dan
 pasang MCP dari GitHub. Daftar lengkap: [`docs/08-konfigurasi.md`](docs/08-konfigurasi.md).
 
-### Docker Compose (VPS)
+### Docker Compose dan CI/CD (VPS)
 
-`docker compose up -d --build` menjalankan:
+Deploy otomatis lewat GitHub Actions ([`docs/14-ci-cd.md`](docs/14-ci-cd.md)):
+
+| Workflow | Pemicu | Deploy ke |
+|---|---|---|
+| `.github/workflows/dev_go.yml` | push / merge ke `main` | folder dev di VPS, port `127.0.0.1:4100`, container `middleware-skill-ai-dev` |
+| `.github/workflows/prod_go.yml` | tag `vX.Y.Z` dari branch `production` | folder prod, port `127.0.0.1:4000`, container `middleware-skill-ai`, domain `middleware-ai.athenastudio.my.id` |
+
+Setiap run: `gofmt` + `go vet` + `go build`, build 3 image ke GHCR (`middleware-skill-ai`, `-login-browser`, `-mcp-runner`), kirim `docker-compose.yml`/`mcp.json`/setting SearXNG ke VPS, `docker compose pull && up -d`, lalu cek `/health`. Rahasia aplikasi hanya di `.env.docker` di VPS.
 
 | Service | Fungsi |
 |---|---|
-| `middleware` | aplikasi ini (port `127.0.0.1:4000`, buka ke publik lewat NGINX) |
+| `middleware` | aplikasi ini (network `proxy-net` untuk Nginx Proxy Manager, `data-net` untuk Postgres/Redis) |
 | `searxng` | mesin pencari untuk tool `web_search` |
 | `docker-proxy` | proxy Docker API yang hanya membuka urusan container, untuk pasang MCP dari GitHub |
-| `mcp-runner` | hanya membangun image runner MCP, lalu selesai |
+| `login-browser` | browser login akun AI (layar tampil di FE lewat noVNC) |
+| `mcp-runner` | hanya menyiapkan image runner MCP, lalu selesai |
 
-Network `middleware_mcp_net` untuk container MCP, `docker_api` (internal) untuk middleware dan proxy saja. Volume: `skills_data`, `logs_data`, `images_data`, `mcp_repos_data`. Detail: [`docs/09-menjalankan-dan-deploy.md`](docs/09-menjalankan-dan-deploy.md).
+Di laptop (middleware lewat `go run`): `docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build login-browser searxng`.
 
 ## Redis DEV
 

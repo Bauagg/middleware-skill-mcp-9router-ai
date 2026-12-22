@@ -143,8 +143,7 @@ Alamat, key, dan model 9Router **tidak** diatur di `.env`. Setiap user mengirim 
 
 | Variabel | Bawaan | Keterangan |
 |---|---|---|
-| `DOCKER_PORT_BIND` | `127.0.0.1:4000` | Alamat:port di VPS tempat container dibuka. Bawaan hanya dari VPS sendiri, karena `/api/*` tanpa autentikasi. |
-| `DOCKER_IMAGE` | `middleware-skill-ai:latest` | Nama image; isi dengan image dari registry bila dibangun CI/CD |
+| `APP_PORT`, `IMAGE_TAG`, `CONTAINER_PREFIX`, `COMPOSE_PROJECT_NAME`, `MCP_CONTAINER_PREFIX` | ditulis CI/CD | Variabel compose di file `.env` folder VPS, ditulis otomatis saat deploy (lihat [CI/CD](14-ci-cd.md)). Rahasia aplikasi di `.env.docker`. |
 
 Di dalam container, compose selalu memaksa `APP_ENV=production`, `GIN_MODE=release`, `PORT=4000`, `PATH_FILE_UPLOAD=/app/skills`, `LOG_DIR=/app/logs`, dan `MCP_CONFIG_PATH=/app/mcp.json` (file `mcp.json` di folder proyek dipasang read-only).
 

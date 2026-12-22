@@ -394,15 +394,16 @@ func newMCPInstall(cfg *config.Config, db *gorm.DB, reg mcpinstall.Registrar) *m
 		key = sum[:]
 	}
 	svc := mcpinstall.NewService(mcpinstall.NewRepository(db), docker, clients.NewGitHub(), reg, box, mcpinstall.Options{
-		ReposPath:    cfg.MCP.ReposPath,
-		Image:        cfg.MCP.RunnerImage,
-		Network:      cfg.MCP.DockerNetwork,
-		PublishHost:  cfg.MCP.RunnerPublishHost,
-		MemoryMB:     int64(cfg.MCP.RunnerMemoryMB),
-		CPUs:         cfg.MCP.RunnerCPUs,
-		StartTimeout: cfg.MCP.RunnerStartTimeout,
-		BaseURL:      cfg.App.BaseURL,
-		LinkKey:      key,
+		ReposPath:       cfg.MCP.ReposPath,
+		Image:           cfg.MCP.RunnerImage,
+		ContainerPrefix: cfg.MCP.ContainerPrefix,
+		Network:         cfg.MCP.DockerNetwork,
+		PublishHost:     cfg.MCP.RunnerPublishHost,
+		MemoryMB:        int64(cfg.MCP.RunnerMemoryMB),
+		CPUs:            cfg.MCP.RunnerCPUs,
+		StartTimeout:    cfg.MCP.RunnerStartTimeout,
+		BaseURL:         cfg.App.BaseURL,
+		LinkKey:         key,
 	})
 	if svc.Enabled() {
 		logger.Info("pasang MCP dari GitHub aktif", zap.String("network", cfg.MCP.DockerNetwork), zap.String("image", cfg.MCP.RunnerImage))

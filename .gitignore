@@ -10,6 +10,8 @@
 
 # Env
 .env
+# rahasia aplikasi di VPS (lihat docs/14-ci-cd.md)
+.env.docker
 
 # Logs
 logs/*.log
