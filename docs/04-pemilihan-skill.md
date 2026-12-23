@@ -46,6 +46,10 @@ Pesan yang sama setelah dinormalisasi (huruf kecil, tanpa kata umum, urutan kata
 
 Semua key Redis berawalan `skillmw:`.
 
+## Sapaan dan terima kasih
+
+Pesan yang hanya basa-basi ("Halo", "selamat pagi", "makasih ya") diteruskan tanpa skill, context pack, catatan memori, maupun tool, supaya model membalas singkat dan tidak menganalisis apa pun. Skill aktif percakapan tetap disimpan untuk pesan berikutnya. Begitu ada kata lain ("halo, berapa stok ayam?"), pesan diproses seperti biasa. "Ya" dan "oke" tidak termasuk, karena bisa berarti setuju atas tawaran AI. Daftar katanya ada di `services/proxy/smalltalk.go`.
+
 ## Pemilih cadangan (memanggil model hanya saat ragu)
 
 Model chat milik user (field `model`, dengan key `X-Router-Key`-nya) dipanggil hanya bila skor **ambigu**. Nyalakan/matikan dengan `SKILL_FALLBACK_ENABLED`:

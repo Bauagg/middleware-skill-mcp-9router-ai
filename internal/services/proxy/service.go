@@ -423,6 +423,12 @@ func (s *Service) Prepare(ctx context.Context, raw []byte, meta RequestMeta) (*P
 	query := lastUserText(messages)
 	p.Query = query
 	p.Recent = recentTurns(messages, recentTurnLimit)
+
+	// sapaan dan terima kasih tidak butuh skill, catatan, atau tool: model cukup
+	// membalas singkat. Skill aktif percakapan dibiarkan untuk pesan berikutnya.
+	if isSmallTalk(messages) {
+		return p, nil
+	}
 	convKey := skillcache.ConversationKey(meta.UserID, meta.ConversationID, firstUserText(messages))
 
 	// 1. hasil seleksi (BM25/embedding, pemilih cadangan bila ambigu, atau dari cache)
