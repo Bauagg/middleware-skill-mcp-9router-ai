@@ -161,7 +161,10 @@ type Deps struct {
 	// yang sudah terkumpul, supaya jawaban selesai sebelum proxy atau aplikasi
 	// pemanggil memutus koneksi (0 = tanpa batas)
 	ToolMaxTime time.Duration
-	Budgets     modelbudget.Budgets
+	// ToolMaxTokens: batas token gabungan hasil semua tool per request. Setelah habis
+	// model wajib menjawab, supaya percakapan tidak melebihi kapasitas model (0 = tanpa batas)
+	ToolMaxTokens int
+	Budgets       modelbudget.Budgets
 }
 
 // Service berisi logika penyisipan skill, penerusan ke 9Router, dan pencatatan pemakaian.
@@ -300,7 +303,7 @@ func chatMessages(raw []json.RawMessage) []clients.ChatMessage {
 			text = strings.TrimSpace(text + "\n\n(User melampirkan gambar, tetapi gambarnya tidak bisa kamu lihat saat ini. Katakan terus terang bila jawabannya bergantung pada gambar itu.)")
 		}
 		if m.Role == "tool" {
-			m.Role, text = "user", toolResultPrefix+text
+			m.Role, text = "user", toolResultPrefix+llmtool.CutResult(text, fallbackResultTokens)
 		}
 		if text != "" {
 			out = append(out, clients.ChatMessage{Role: m.Role, Content: text})
@@ -870,12 +873,13 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 
 	maxSteps := max(s.ToolMaxSteps, 1)
 	start := time.Now()
+	toolTokens := 0 // perkiraan token semua hasil tool sejauh ini
 	var total openai.Usage
 	hasUsage := false
 	var allText strings.Builder
 
 	for step := 1; ; step++ {
-		last := step > maxSteps || (step > 1 && s.outOfTime(start))
+		last := step > maxSteps || (step > 1 && s.outOfTime(start)) || (s.ToolMaxTokens > 0 && toolTokens >= s.ToolMaxTokens)
 		if last {
 			body["tool_choice"] = json.RawMessage(`"none"`)
 			m, _ := json.Marshal(map[string]string{"role": "user", "content": lastStepNote})
@@ -989,6 +993,10 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 					zap.String("error", clipText(text, 300)))
 				text = "ERROR: " + text
 			}
+			if s.ToolMaxTokens > 0 {
+				text = llmtool.CutResult(text, s.ToolMaxTokens-toolTokens)
+			}
+			toolTokens += tokens.Estimate(text)
 			m, _ := json.Marshal(map[string]string{"role": "tool", "tool_call_id": c.ID, "content": text})
 			messages = append(messages, m)
 			p.ToolCalls = append(p.ToolCalls, c.Function.Name)

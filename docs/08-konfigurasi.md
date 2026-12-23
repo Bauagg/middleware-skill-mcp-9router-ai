@@ -128,7 +128,8 @@ Alamat, key, dan model 9Router **tidak** diatur di `.env`. Setiap user mengirim 
 | `MCP_MAX_STEPS` | `12` | Putaran panggil-tool maksimal per request |
 | `MCP_MAX_TIME` | `55s` | Setelah selama ini model wajib menjawab dengan data yang sudah terkumpul (0 = tanpa batas) |
 | `MCP_TOOL_TIMEOUT` | `60s` | Batas waktu satu pemanggilan tool |
-| `MCP_TOOL_RESULT_MAX_TOKENS` | `4000` | Batas token hasil satu tool yang diberikan ke model |
+| `MCP_TOOL_RESULT_MAX_TOKENS` | `4000` | Batas token hasil satu tool yang diberikan ke model. Bisa diganti per server lewat `result_max_tokens` di `mcp.json` (Luma: 80000) |
+| `MCP_TOOL_TOTAL_MAX_TOKENS` | `80000` | Batas token gabungan hasil semua tool per request; setelah habis model wajib menjawab (0 = tanpa batas) |
 | `MCP_REFRESH_INTERVAL` | `30m` | Pengambilan ulang daftar tool (0 = hanya saat start dan login) |
 
 `BASE_URL` juga dipakai MCP sebagai alamat balik login OAuth, jadi harus bisa dibuka dari browser.

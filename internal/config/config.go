@@ -179,6 +179,7 @@ type MCPConfig struct {
 	MaxTime         time.Duration // MCP_MAX_TIME: setelah ini model wajib menjawab dengan data yang sudah ada (0 = tanpa batas)
 	ToolTimeout     time.Duration // MCP_TOOL_TIMEOUT: batas waktu satu pemanggilan tool
 	ResultMaxTokens int           // MCP_TOOL_RESULT_MAX_TOKENS: batas token hasil satu tool yang diberikan ke model
+	TotalMaxTokens  int           // MCP_TOOL_TOTAL_MAX_TOKENS: batas token gabungan hasil semua tool per request (0 = tanpa batas)
 	RefreshInterval time.Duration // MCP_REFRESH_INTERVAL: seberapa sering daftar tool diambil ulang (0 = hanya saat start/login)
 
 	// --- pasang MCP dari GitHub (container terpisah) ---
@@ -532,6 +533,9 @@ func loadMCPConfig() (MCPConfig, error) {
 	if c.ResultMaxTokens, err = getEnvInt("MCP_TOOL_RESULT_MAX_TOKENS", 4000); err != nil {
 		return c, err
 	}
+	if c.TotalMaxTokens, err = getEnvInt("MCP_TOOL_TOTAL_MAX_TOKENS", 80000); err != nil {
+		return c, err
+	}
 	if c.RefreshInterval, err = getEnvDuration("MCP_REFRESH_INTERVAL", 30*time.Minute); err != nil {
 		return c, err
 	}
@@ -555,8 +559,8 @@ func loadMCPConfig() (MCPConfig, error) {
 		return c, fmt.Errorf("MCP_RUNNER_MEMORY_MB minimal 128, MCP_RUNNER_CPUS dan MCP_RUNNER_START_TIMEOUT harus > 0")
 	}
 
-	if c.MaxTools < 0 || c.MaxSteps < 0 || c.ResultMaxTokens < 0 {
-		return c, fmt.Errorf("MCP_MAX_TOOLS, MCP_MAX_STEPS, dan MCP_TOOL_RESULT_MAX_TOKENS tidak boleh negatif")
+	if c.MaxTools < 0 || c.MaxSteps < 0 || c.ResultMaxTokens < 0 || c.TotalMaxTokens < 0 {
+		return c, fmt.Errorf("MCP_MAX_TOOLS, MCP_MAX_STEPS, MCP_TOOL_RESULT_MAX_TOKENS, dan MCP_TOOL_TOTAL_MAX_TOKENS tidak boleh negatif")
 	}
 	if c.MaxSteps == 0 {
 		c.MaxSteps = 1

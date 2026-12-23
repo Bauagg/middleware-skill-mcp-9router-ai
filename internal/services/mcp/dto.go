@@ -24,6 +24,10 @@ type ServerConfig struct {
 	// tidak tergeser batas MCP_MAX_TOOLS oleh tool lain yang deskripsinya lebih mirip pesan.
 	CoreTools []string `json:"core_tools,omitempty"`
 
+	// ResultMaxTokens adalah batas token satu hasil tool server ini, menggantikan
+	// MCP_TOOL_RESULT_MAX_TOKENS (0 = memakai batas umum itu).
+	ResultMaxTokens int `json:"result_max_tokens,omitempty"`
+
 	// Headers dikirim di setiap request ke server ini, untuk server yang
 	// memakai API key, bukan OAuth. Nilai boleh memakai ${NAMA_ENV} supaya
 	// rahasianya tetap di .env, mis. {"Authorization": "Bearer ${X_TOKEN}"}.
