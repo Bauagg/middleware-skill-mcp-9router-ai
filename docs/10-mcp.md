@@ -84,6 +84,7 @@ Server bawaan didaftarkan di file `mcp.json` (lokasi diatur `MCP_CONFIG_PATH`). 
 | `enabled` | tidak | `false` = dilewati. Bawaan `true`. |
 | `keywords` | tidak | Kata yang ikut dicocokkan dengan pesan user saat memilih tool, seperti `keywords` skill. |
 | `core_tools` | tidak | Nama tool pokok: selalu ikut dan didahulukan begitu pesan cocok dengan server ini, supaya tidak tergeser `MCP_MAX_TOOLS`. |
+| `result_max_tokens` | tidak | Batas token satu hasil tool server ini, menggantikan `MCP_TOOL_RESULT_MAX_TOKENS`. Luma memakai 30000. |
 | `headers` | tidak | Header untuk server yang memakai API key, bukan OAuth. `${NAMA_ENV}` diganti isi `.env`. Server dengan `headers` memakai key yang sama untuk semua user. |
 
 Yang didukung hanya server MCP **jarak jauh (HTTP)**. Server MCP lokal (`npx ...`, stdio) dijalankan sebagai layanan HTTP terpisah, lalu didaftarkan URL-nya.
@@ -150,8 +151,8 @@ Bila ada tool yang ikut, middleware menjalankan putaran ini sendiri:
 
 1. Request dikirim ke 9Router **tanpa streaming**, bersama daftar tool.
 2. Bila model meminta tool, semua tool yang diminta dijalankan **bersamaan** di server MCP (batas `MCP_TOOL_TIMEOUT`).
-3. Hasilnya (dipotong maks `MCP_TOOL_RESULT_MAX_TOKENS`) ditambahkan ke percakapan, lalu dikirim lagi ke model.
-4. Diulang sampai model menjawab tanpa meminta tool, maksimal `MCP_MAX_STEPS` putaran atau `MCP_MAX_TIME`. Putaran terakhir memaksa model menjawab (`tool_choice: none`).
+3. Hasilnya (dipotong maks `MCP_TOOL_RESULT_MAX_TOKENS`, atau `result_max_tokens` milik server) ditambahkan ke percakapan, lalu dikirim lagi ke model.
+4. Diulang sampai model menjawab tanpa meminta tool, maksimal `MCP_MAX_STEPS` putaran, `MCP_MAX_TIME`, atau `MCP_TOOL_TOTAL_MAX_TOKENS`. Putaran terakhir memaksa model menjawab (`tool_choice: none`).
 5. Jawaban akhir dikirim ke client:
    - JSON biasa, dengan `usage` berisi **jumlah token semua putaran**;
    - atau SSE bila client meminta `stream: true`. Jawabannya dikirim **sekaligus**, bukan per kata. Selama tool berjalan, client streaming menerima komentar SSE (`: menjalankan tool: ...` dan `: keepalive`) supaya koneksi tidak dianggap mati.

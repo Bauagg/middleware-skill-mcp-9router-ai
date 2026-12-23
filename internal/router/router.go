@@ -226,18 +226,19 @@ func Register(r *gin.Engine, db *gorm.DB, cfg *config.Config, tokens *jwtauth.Is
 		fallback = aiService
 	}
 	proxyService := proxy.NewService(proxy.Deps{
-		Selector:     indexService,
-		Renderer:     skillService,
-		Cache:        cache,
-		Upstream:     nineRouter,
-		Recorder:     usageService,
-		ContextPacks: packService,
-		Memory:       noteService,
-		Tools:        tools,
-		Fallback:     fallback,
-		ToolMaxSteps: cfg.MCP.MaxSteps,
-		ToolMaxTime:  cfg.MCP.MaxTime,
-		Budgets:      cfg.Skill.Budgets,
+		Selector:      indexService,
+		Renderer:      skillService,
+		Cache:         cache,
+		Upstream:      nineRouter,
+		Recorder:      usageService,
+		ContextPacks:  packService,
+		Memory:        noteService,
+		Tools:         tools,
+		Fallback:      fallback,
+		ToolMaxSteps:  cfg.MCP.MaxSteps,
+		ToolMaxTime:   cfg.MCP.MaxTime,
+		ToolMaxTokens: cfg.MCP.TotalMaxTokens,
+		Budgets:       cfg.Skill.Budgets,
 	})
 	// gambar & video dari aplikasi lain (POST /v1/images/*, /v1/videos/generations) ikut disimpan ke Galeri
 	proxy.RegisterRoutes(r, proxy.NewController(proxyService, imagegen.NewController(imageService), aiaccount.NewController(aiService)))

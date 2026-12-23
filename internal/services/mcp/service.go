@@ -545,10 +545,12 @@ func (s *Service) Call(ctx context.Context, name, args string) llmtool.Result {
 	}
 
 	text := res.Text
-	if s.opt.ResultMaxTokens > 0 {
-		if cut, ok := tokens.Truncate(text, s.opt.ResultMaxTokens); ok {
-			text = cut + "\n[... hasil tool dipotong karena batas token]"
-		}
+	limit := s.opt.ResultMaxTokens
+	if e.conn.cfg.ResultMaxTokens > 0 {
+		limit = e.conn.cfg.ResultMaxTokens
+	}
+	if limit > 0 {
+		text = llmtool.CutResult(text, limit)
 	}
 	if strings.TrimSpace(text) == "" {
 		text = "(tool selesai tanpa keluaran)"
