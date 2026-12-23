@@ -420,9 +420,7 @@ func (idx *index) score(query string) []scored {
 	}
 	var hits []scored
 	for i, sc := range idx.corpus.Score(bm25.Tokenize(query)) {
-		if sc > 0 {
-			hits = append(hits, scored{entry: idx.entries[i], score: sc})
-		}
+		hits = append(hits, scored{entry: idx.entries[i], score: sc})
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
 	return hits
@@ -433,24 +431,60 @@ func (idx *index) score(query string) []scored {
 // ---------------------------------------------------------------------------
 
 // Select memilih tool milik user di ctx yang cocok dengan pesan (maks
-// MaxTools, skor minimal MinScore). Pesan yang tidak menyinggung tool apa pun
-// tidak membawa tool sama sekali, jadi tidak menambah token.
+// MaxTools, skor tertinggi dulu). Sebuah tool cocok bila skornya minimal
+// MinScore, atau pesannya menyebut kata kunci server-nya: skor BM25 saja tidak
+// cukup, karena kata yang ada di semua tool (kata kunci, saat hanya satu server
+// yang tersambung) bernilai hampir nol. Pesan yang tidak menyinggung tool apa
+// pun tidak membawa tool sama sekali, jadi tidak menambah token.
 func (s *Service) Select(ctx context.Context, query string) []llmtool.Spec {
 	user := userctx.From(ctx)
 	if s.opt.MaxTools <= 0 || user == "" {
 		return nil
 	}
+	return s.pick(ctx, s.ensure(ctx, user), query)
+}
+
+// pick memilih tool dari koneksi yang sudah disiapkan (lihat Select).
+func (s *Service) pick(ctx context.Context, conns []*conn, query string) []llmtool.Spec {
+	usable, mentioned := map[*conn]bool{}, map[*conn]bool{}
+	for _, c := range conns {
+		usable[c] = hasForwardHeaders(ctx, c.cfg) // false: butuh konteks dari aplikasi pemanggil yang tidak dibawa chat ini
+		mentioned[c] = mentions(query, c.cfg.Keywords)
+	}
 	var out []llmtool.Spec
-	for _, h := range buildIndex(s.ensure(ctx, user)).score(query) {
-		if h.score < s.opt.MinScore || len(out) == s.opt.MaxTools {
+	for _, h := range buildIndex(conns).score(query) {
+		if len(out) == s.opt.MaxTools {
 			break
 		}
-		if !hasForwardHeaders(ctx, h.entry.conn.cfg) {
-			continue // server ini butuh konteks dari aplikasi pemanggil yang tidak dibawa chat ini
+		if c := h.entry.conn; usable[c] && (h.score >= s.opt.MinScore || mentioned[c]) {
+			out = append(out, llmtool.Spec{Name: h.entry.name, Source: c.name, Definition: h.entry.spec})
 		}
-		out = append(out, llmtool.Spec{Name: h.entry.name, Source: h.entry.conn.name, Definition: h.entry.spec})
 	}
 	return out
+}
+
+// mentions melaporkan apakah pesan menyebut salah satu kata kunci server,
+// termasuk yang berakhiran ("karyawanku") atau salah ketik satu huruf.
+func mentions(query string, keywords []string) bool {
+	var in llmtool.Intent
+	for _, k := range keywords {
+		k = strings.ToLower(strings.TrimSpace(k))
+		switch n := len([]rune(k)); {
+		case k == "":
+		case strings.Contains(k, " "):
+			if strings.Contains(strings.ToLower(query), k) {
+				return true
+			}
+		case n < 4:
+			in.Words = append(in.Words, k)
+		default:
+			in.Prefixes = append(in.Prefixes, k)
+			if n > 4 {
+				in.Fuzzy = append(in.Fuzzy, k)
+			}
+		}
+	}
+	return in.Match(query)
 }
 
 // Has melaporkan apakah tool ini milik salah satu server MCP user di ctx.
@@ -591,6 +625,9 @@ func (s *Service) Tools(ctx context.Context, user, q string, limit int) []ToolIn
 		for _, h := range idx.score(q) {
 			ti := info(h.entry)
 			sc, sel := h.score, selected[h.entry.name]
+			if sc == 0 && !sel {
+				continue
+			}
 			ti.Score, ti.Selected = &sc, &sel
 			out = append(out, ti)
 		}

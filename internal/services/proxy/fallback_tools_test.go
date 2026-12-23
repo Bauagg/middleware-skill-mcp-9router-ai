@@ -1,0 +1,90 @@
+package proxy
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Bauagg/middleware-skill-ai/internal/clients"
+	"github.com/Bauagg/middleware-skill-ai/internal/pkg/llmtool"
+	"github.com/Bauagg/middleware-skill-ai/internal/pkg/userctx"
+)
+
+// scriptedFallback membalas berurutan; balasan terakhir diulang.
+type scriptedFallback struct {
+	replies []string
+	seen    [][]clients.ChatMessage
+}
+
+func (f *scriptedFallback) CanChat(context.Context) bool { return true }
+
+func (f *scriptedFallback) Chat(_ context.Context, m []clients.ChatMessage) (string, string, error) {
+	f.seen = append(f.seen, m)
+	return f.replies[min(len(f.seen), len(f.replies))-1], "Gemini (akun tes)", nil
+}
+
+type recordingTools struct{ calls []string }
+
+func (t *recordingTools) Select(context.Context, string) []llmtool.Spec { return nil }
+func (t *recordingTools) Has(context.Context, string) bool              { return true }
+func (t *recordingTools) Call(_ context.Context, name, args string) llmtool.Result {
+	t.calls = append(t.calls, name+" "+args)
+	return llmtool.Result{Text: `{"karyawans.count":"7"}`}
+}
+
+func TestFallbackRunsTools(t *testing.T) {
+	const ask = "```json\n{\"tool\": \"luma__data_query\", \"arguments\": {\"measures\": [\"karyawans.count\"]}}\n```"
+	cases := []struct {
+		name    string
+		replies []string
+		status  int
+		calls   int
+		body    string
+	}{
+		{"memakai tool lalu menjawab", []string{ask, "Karyawanmu 7 orang."}, 200, 1, "Karyawanmu 7 orang."},
+		{"langsung menjawab", []string{"Halo juga."}, 200, 0, "Halo juga."},
+		{"tool yang tidak ditawarkan tidak dijalankan", []string{`{"tool": "hapus_semua", "arguments": {}}`}, 200, 0, "hapus_semua"},
+		{"meminta tool terus", []string{ask}, 503, 2, "tanpa menjawab"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			defer router.Close()
+
+			fb, tools := &scriptedFallback{replies: tc.replies}, &recordingTools{}
+			s := NewService(Deps{Upstream: clients.NewNineRouter(true), Fallback: fb, Tools: tools, ToolMaxSteps: 2})
+			p := &Prepared{Model: "m", ToolNames: []string{"luma__data_query"}, Body: []byte(`{"model":"m",
+				"messages":[{"role":"user","content":"karyawanku berapa"}],
+				"tools":[{"type":"function","function":{"name":"luma__data_query","description":"Data usaha","parameters":{"type":"object"}}}]}`)}
+			ctx := userctx.WithRouterKey(userctx.WithRouterURL(context.Background(), router.URL), "k")
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+			rec := httptest.NewRecorder()
+
+			s.RunWithTools(rec, req, p)
+
+			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.body) {
+				t.Fatalf("respons %d %s", rec.Code, rec.Body)
+			}
+			if len(tools.calls) != tc.calls || len(p.ToolCalls) != tc.calls {
+				t.Fatalf("tool dipanggil %v, tercatat %v", tools.calls, p.ToolCalls)
+			}
+			if first := fb.seen[0][0]; first.Role != "system" || !strings.Contains(first.Content, "luma__data_query: Data usaha") {
+				t.Fatalf("daftar tool tidak sampai ke cadangan: %+v", first)
+			}
+			if tc.calls == 1 {
+				if tools.calls[0] != `luma__data_query {"measures": ["karyawans.count"]}` {
+					t.Fatalf("argumen berubah: %s", tools.calls[0])
+				}
+				if last := fb.seen[1][len(fb.seen[1])-1]; last.Role != "user" || !strings.Contains(last.Content, `"karyawans.count":"7"`) {
+					t.Fatalf("hasil tool tidak sampai ke cadangan: %+v", last)
+				}
+			}
+		})
+	}
+}

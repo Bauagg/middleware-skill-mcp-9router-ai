@@ -131,7 +131,7 @@ Satu server bisa punya puluhan tool, dan setiap definisi tool menambah token. Ka
 
 - Yang dicocokkan (BM25) adalah nama server (×3), `keywords` server (×2), nama dan judul tool (×2), serta deskripsi tool.
 - Teks yang dicocokkan adalah **dua pesan user terakhir**, supaya pesan lanjutan seperti "ubah warnanya jadi biru" tetap membawa tool dari topik sebelumnya.
-- Yang dikirim hanya tool dengan skor ≥ `MCP_TOOL_MIN_SCORE`, maksimal `MCP_MAX_TOOLS` (8).
+- Yang dikirim hanya tool dengan skor ≥ `MCP_TOOL_MIN_SCORE`, atau tool dari server yang salah satu `keywords`-nya disebut di pesan (akhiran dan salah ketik satu huruf dikenali), maksimal `MCP_MAX_TOOLS` (8).
 - Pesan yang tidak menyinggung tool apa pun (misalnya "halo") **tidak membawa tool** dan diteruskan biasa tanpa tambahan token.
 - Bila client sudah mengirim `tools` sendiri, tool MCP tidak ditambahkan, karena tool client harus dijalankan oleh client.
 
