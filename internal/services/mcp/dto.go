@@ -19,6 +19,11 @@ type ServerConfig struct {
 	// keywords skill), mis. ["desain", "poster"] untuk Canva.
 	Keywords []string `json:"keywords,omitempty"`
 
+	// CoreTools adalah nama tool pokok server ini. Begitu pesan cocok dengan server
+	// ini (kata kunci atau skor), tool pokoknya selalu ikut dan didahulukan, supaya
+	// tidak tergeser batas MCP_MAX_TOOLS oleh tool lain yang deskripsinya lebih mirip pesan.
+	CoreTools []string `json:"core_tools,omitempty"`
+
 	// Headers dikirim di setiap request ke server ini, untuk server yang
 	// memakai API key, bukan OAuth. Nilai boleh memakai ${NAMA_ENV} supaya
 	// rahasianya tetap di .env, mis. {"Authorization": "Bearer ${X_TOKEN}"}.

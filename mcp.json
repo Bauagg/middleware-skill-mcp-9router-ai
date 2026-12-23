@@ -40,10 +40,15 @@
       "forward_headers": [
         "X-Luma-Context"
       ],
+      "core_tools": [
+        "data_model",
+        "data_query"
+      ],
       "keywords": [
         "luma",
         "bisnis",
         "usaha",
+        "evaluasi",
         "analisis",
         "laporan",
         "data",

@@ -157,7 +157,11 @@ type Deps struct {
 	Tools        Tools        // boleh nil (tidak ada tool: MCP dan pembuat gambar mati)
 	Fallback     Fallback     // boleh nil (tanpa cadangan saat 9Router gagal)
 	ToolMaxSteps int          // putaran panggil-tool maksimal per request
-	Budgets      modelbudget.Budgets
+	// ToolMaxTime: setelah selama ini, putaran berikutnya wajib menjawab dengan data
+	// yang sudah terkumpul, supaya jawaban selesai sebelum proxy atau aplikasi
+	// pemanggil memutus koneksi (0 = tanpa batas)
+	ToolMaxTime time.Duration
+	Budgets     modelbudget.Budgets
 }
 
 // Service berisi logika penyisipan skill, penerusan ke 9Router, dan pencatatan pemakaian.
@@ -841,7 +845,8 @@ type stepResult struct {
 //  3. bila model meminta tool, semua tool dijalankan (bersamaan), hasilnya
 //     ditambahkan ke percakapan, lalu dikirim lagi;
 //  4. diulang sampai model menjawab tanpa meminta tool, atau batas
-//     ToolMaxSteps tercapai (putaran terakhir memakai tool_choice "none");
+//     ToolMaxSteps atau ToolMaxTime tercapai (putaran terakhir memakai
+//     tool_choice "none");
 //  5. client non-stream menerima JSON utuh di akhir.
 //
 // Pemakaian token semua putaran dijumlahkan.
@@ -864,14 +869,17 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 	defer out.stop()
 
 	maxSteps := max(s.ToolMaxSteps, 1)
+	start := time.Now()
 	var total openai.Usage
 	hasUsage := false
 	var allText strings.Builder
 
 	for step := 1; ; step++ {
-		last := step > maxSteps
+		last := step > maxSteps || (step > 1 && s.outOfTime(start))
 		if last {
 			body["tool_choice"] = json.RawMessage(`"none"`)
+			m, _ := json.Marshal(map[string]string{"role": "user", "content": lastStepNote})
+			messages = append(messages, m)
 		}
 		body["messages"], _ = json.Marshal(messages)
 		reqBody, _ := json.Marshal(body)
@@ -986,6 +994,16 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 			p.ToolCalls = append(p.ToolCalls, c.Function.Name)
 		}
 	}
+}
+
+// lastStepNote menyertai putaran terakhir: tanpa ini model bisa membalas akan
+// mengambil data lagi, atau menyimpulkan seolah datanya lengkap.
+const lastStepNote = "[Catatan sistem] Tidak bisa mengambil data lagi. Jawab sekarang dengan data yang sudah ada, " +
+	"dan sebutkan singkat bagian yang belum sempat dicek bila ada."
+
+// outOfTime melaporkan apakah waktu untuk memakai tool sudah habis.
+func (s *Service) outOfTime(start time.Time) bool {
+	return s.ToolMaxTime > 0 && time.Since(start) >= s.ToolMaxTime
 }
 
 // chatStep mengirim satu putaran ke 9Router dengan streaming dan merakit

@@ -176,6 +176,7 @@ type MCPConfig struct {
 	MaxTools        int           // MCP_MAX_TOOLS: tool maksimal yang dikirim ke model per request (0 = MCP tidak dipakai di chat)
 	MinScore        float64       // MCP_TOOL_MIN_SCORE: skor BM25 minimal sebuah tool supaya dikirim
 	MaxSteps        int           // MCP_MAX_STEPS: putaran panggil-tool maksimal per request
+	MaxTime         time.Duration // MCP_MAX_TIME: setelah ini model wajib menjawab dengan data yang sudah ada (0 = tanpa batas)
 	ToolTimeout     time.Duration // MCP_TOOL_TIMEOUT: batas waktu satu pemanggilan tool
 	ResultMaxTokens int           // MCP_TOOL_RESULT_MAX_TOKENS: batas token hasil satu tool yang diberikan ke model
 	RefreshInterval time.Duration // MCP_REFRESH_INTERVAL: seberapa sering daftar tool diambil ulang (0 = hanya saat start/login)
@@ -519,7 +520,10 @@ func loadMCPConfig() (MCPConfig, error) {
 	if c.MinScore, err = getEnvFloat("MCP_TOOL_MIN_SCORE", 1.0); err != nil {
 		return c, err
 	}
-	if c.MaxSteps, err = getEnvInt("MCP_MAX_STEPS", 6); err != nil {
+	if c.MaxSteps, err = getEnvInt("MCP_MAX_STEPS", 12); err != nil {
+		return c, err
+	}
+	if c.MaxTime, err = getEnvDuration("MCP_MAX_TIME", 55*time.Second); err != nil {
 		return c, err
 	}
 	if c.ToolTimeout, err = getEnvDuration("MCP_TOOL_TIMEOUT", 60*time.Second); err != nil {

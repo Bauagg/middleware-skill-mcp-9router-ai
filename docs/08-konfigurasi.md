@@ -125,7 +125,8 @@ Alamat, key, dan model 9Router **tidak** diatur di `.env`. Setiap user mengirim 
 | `MCP_TOKEN_KEY` | - | Kunci enkripsi token login (64 karakter hex, `openssl rand -hex 32`). **Wajib** bila ada server aktif. Jangan diganti setelah login. |
 | `MCP_MAX_TOOLS` | `8` | Tool maksimal per request (0 = tool tidak dipakai di chat) |
 | `MCP_TOOL_MIN_SCORE` | `1.0` | Skor BM25 minimal sebuah tool supaya dikirim |
-| `MCP_MAX_STEPS` | `6` | Putaran panggil-tool maksimal per request |
+| `MCP_MAX_STEPS` | `12` | Putaran panggil-tool maksimal per request |
+| `MCP_MAX_TIME` | `55s` | Setelah selama ini model wajib menjawab dengan data yang sudah terkumpul (0 = tanpa batas) |
 | `MCP_TOOL_TIMEOUT` | `60s` | Batas waktu satu pemanggilan tool |
 | `MCP_TOOL_RESULT_MAX_TOKENS` | `4000` | Batas token hasil satu tool yang diberikan ke model |
 | `MCP_REFRESH_INTERVAL` | `30m` | Pengambilan ulang daftar tool (0 = hanya saat start dan login) |
