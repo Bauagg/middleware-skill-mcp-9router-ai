@@ -198,7 +198,7 @@ func (s *Service) ForwardChat(w http.ResponseWriter, r *http.Request, p *Prepare
 	_ = json.Unmarshal(p.Body, &body)
 	out := newToolWriter(w, p.Stream, p.Model)
 	defer out.stop()
-	text, model, err := s.fallbackChat(ctx, out, body.Messages, res.Status, res.UpstreamError)
+	text, model, err := s.fallbackChat(ctx, out, p, body.Messages, res.Status, res.UpstreamError)
 	if err != nil {
 		if ctx.Err() != nil {
 			return clients.Result{Aborted: true}
@@ -258,10 +258,10 @@ func upstreamProblem(body []byte) bool {
 
 // fallbackChat menjawab percakapan dengan akun AI user setelah 9Router gagal.
 // Bila akun AI juga gagal, error-nya memuat kedua alasan.
-func (s *Service) fallbackChat(ctx context.Context, out *toolWriter, messages []json.RawMessage, status int, upstream string) (string, string, error) {
+func (s *Service) fallbackChat(ctx context.Context, out *toolWriter, p *Prepared, messages []json.RawMessage, status int, upstream string) (string, string, error) {
 	logger.Warn("9Router gagal, chat dijawab akun AI user", zap.Int("status", status), zap.String("error", clipText(upstream, 300)))
 	out.comment("9Router gagal; menjawab dengan akun AI")
-	text, model, err := s.Fallback.Chat(ctx, chatMessages(messages))
+	text, model, err := s.fallbackAnswer(ctx, out, p, chatMessages(messages))
 	if err != nil {
 		logger.Warn("akun AI juga gagal menjawab chat", zap.Error(err))
 		return "", "", fmt.Errorf("9Router gagal (%d): %s; akun AI juga gagal: %w", status, upstream, err)
@@ -270,8 +270,8 @@ func (s *Service) fallbackChat(ctx context.Context, out *toolWriter, messages []
 }
 
 // chatMessages mengubah pesan berformat OpenAI menjadi teks per peran.
-// Permintaan tool dari model ditulis sebagai teks, karena akun AI cadangan
-// tidak menjalankan tool.
+// Permintaan tool dan hasilnya ditulis sebagai teks, karena akun AI cadangan
+// tidak mengenal function calling (lihat fallback_tools.go).
 func chatMessages(raw []json.RawMessage) []clients.ChatMessage {
 	out := make([]clients.ChatMessage, 0, len(raw))
 	for _, r := range raw {
@@ -294,6 +294,9 @@ func chatMessages(raw []json.RawMessage) []clients.ChatMessage {
 		if hasImage(m.Content) {
 			// tanpa keterangan ini model menjawab seolah user tidak mengirim gambar
 			text = strings.TrimSpace(text + "\n\n(User melampirkan gambar, tetapi gambarnya tidak bisa kamu lihat saat ini. Katakan terus terang bila jawabannya bergantung pada gambar itu.)")
+		}
+		if m.Role == "tool" {
+			m.Role, text = "user", toolResultPrefix+text
 		}
 		if text != "" {
 			out = append(out, clients.ChatMessage{Role: m.Role, Content: text})
@@ -896,7 +899,7 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 			} else {
 				upstream = errorMessage(errBody)
 			}
-			text, model, ferr := s.fallbackChat(ctx, out, messages, status, upstream)
+			text, model, ferr := s.fallbackChat(ctx, out, p, messages, status, upstream)
 			if ferr == nil {
 				onText(text)
 				res.Status = http.StatusOK
