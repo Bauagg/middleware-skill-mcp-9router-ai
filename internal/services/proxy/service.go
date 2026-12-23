@@ -185,8 +185,8 @@ func (s *Service) ForwardChat(w http.ResponseWriter, r *http.Request, p *Prepare
 		return s.Upstream.Forward(w, r)
 	}
 	ctx := r.Context()
-	res := s.Upstream.Forward(w, r.WithContext(clients.WithFallback(ctx, func(status int) bool {
-		return s.canFallback(ctx, status)
+	res := s.Upstream.Forward(w, r.WithContext(clients.WithFallback(ctx, func(status int, body []byte) bool {
+		return s.canFallback(ctx, status, body)
 	})))
 	if !res.Fallback {
 		return res
@@ -211,17 +211,47 @@ func (s *Service) ForwardChat(w http.ResponseWriter, r *http.Request, p *Prepare
 	return clients.Result{Status: http.StatusOK}
 }
 
-// canFallback melaporkan apakah kegagalan 9Router dengan status ini dijawab
-// akun AI user: masalah di sisi 9Router/provider-nya (key/kuota ditolak,
-// limit, error server, tidak terjangkau), bukan request yang salah (400).
-func (s *Service) canFallback(ctx context.Context, status int) bool {
+// canFallback melaporkan apakah kegagalan 9Router ini dijawab akun AI user:
+// masalah di sisi 9Router/provider-nya (key/kuota ditolak, limit, error
+// server, tidak terjangkau, model tidak tersedia), bukan request yang salah.
+// body adalah isi error 9Router (nil bila tidak ada respons).
+func (s *Service) canFallback(ctx context.Context, status int, body []byte) bool {
 	if s.Fallback == nil {
 		return false
 	}
 	switch {
 	case status == http.StatusUnauthorized, status == http.StatusPaymentRequired, status == http.StatusForbidden,
-		status == http.StatusTooManyRequests, status >= 500:
+		status == http.StatusTooManyRequests, status >= 500,
+		(status == http.StatusBadRequest || status == http.StatusNotFound) && upstreamProblem(body):
 		return s.Fallback.CanChat(ctx)
+	}
+	return false
+}
+
+// upstreamProblems adalah potongan pesan error (huruf kecil) yang berarti
+// provider di belakang 9Router yang bermasalah, bukan request-nya.
+var upstreamProblems = []string{
+	"server_error",
+	"upstream request failed",
+	"model is unavailable", "model unavailable", "model is not available", "model not available",
+	"model not found", "model_not_found",
+	"no active credentials",
+	"overloaded",
+	"rate limit", "rate_limit",
+	"usage limit", "usage_limit",
+	"quota",
+}
+
+// upstreamProblem mengenali masalah provider yang oleh 9Router dijawab dengan
+// status 400/404, mis. {"error":{"message":"[400]: ... Model is unavailable."}}.
+// Request yang memang salah (percakapan terlalu panjang, parameter keliru)
+// tidak dikenali, supaya errornya tetap terlihat oleh client.
+func upstreamProblem(body []byte) bool {
+	text := strings.ToLower(string(body))
+	for _, p := range upstreamProblems {
+		if strings.Contains(text, p) {
+			return true
+		}
 	}
 	return false
 }
@@ -260,6 +290,10 @@ func chatMessages(raw []json.RawMessage) []clients.ChatMessage {
 				names[i] = c.Function.Name
 			}
 			text = "(memanggil tool: " + strings.Join(names, ", ") + ")"
+		}
+		if hasImage(m.Content) {
+			// tanpa keterangan ini model menjawab seolah user tidak mengirim gambar
+			text = strings.TrimSpace(text + "\n\n(User melampirkan gambar, tetapi gambarnya tidak bisa kamu lihat saat ini. Katakan terus terang bila jawabannya bergantung pada gambar itu.)")
 		}
 		if text != "" {
 			out = append(out, clients.ChatMessage{Role: m.Role, Content: text})
@@ -697,6 +731,22 @@ func contentText(raw json.RawMessage) string {
 	return strings.Join(texts, "\n")
 }
 
+// hasImage melaporkan apakah content memuat bagian gambar.
+func hasImage(raw json.RawMessage) bool {
+	var parts []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &parts) != nil {
+		return false
+	}
+	for _, p := range parts {
+		if p.Type == "image_url" {
+			return true
+		}
+	}
+	return false
+}
+
 // injectSystem menaruh block di awal pesan system yang sudah ada. Bila tidak
 // ada pesan system (atau developer), dibuat satu di paling depan.
 func injectSystem(messages []map[string]json.RawMessage, block string) ([]map[string]json.RawMessage, error) {
@@ -833,7 +883,7 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 		if err != nil && ctx.Err() == nil {
 			status = http.StatusBadGateway
 		}
-		if (err != nil || status/100 != 2) && ctx.Err() == nil && s.canFallback(ctx, status) {
+		if (err != nil || status/100 != 2) && ctx.Err() == nil && s.canFallback(ctx, status, errBody) {
 			upstream := ""
 			if err != nil {
 				upstream = err.Error()
