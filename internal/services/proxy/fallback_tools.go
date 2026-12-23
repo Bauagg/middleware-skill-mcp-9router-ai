@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Bauagg/middleware-skill-ai/internal/clients"
 	"github.com/Bauagg/middleware-skill-ai/internal/logger"
@@ -41,6 +42,7 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 	messages = append([]clients.ChatMessage{{Role: "system", Content: guide}}, messages...)
 
 	maxSteps := max(s.ToolMaxSteps, 1)
+	start := time.Now()
 	for step := 1; ; step++ {
 		text, model, err := s.Fallback.Chat(ctx, messages)
 		if err != nil {
@@ -62,6 +64,9 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 		if res.IsError {
 			logger.Warn("tool chat gagal", zap.String("tool", name), zap.Int("step", step), zap.String("error", clipText(result, 300)))
 			result = "ERROR: " + result
+		}
+		if step < maxSteps && s.outOfTime(start) {
+			maxSteps = step
 		}
 		if step == maxSteps {
 			result += fallbackLastStep

@@ -236,6 +236,7 @@ func Register(r *gin.Engine, db *gorm.DB, cfg *config.Config, tokens *jwtauth.Is
 		Tools:        tools,
 		Fallback:     fallback,
 		ToolMaxSteps: cfg.MCP.MaxSteps,
+		ToolMaxTime:  cfg.MCP.MaxTime,
 		Budgets:      cfg.Skill.Budgets,
 	})
 	// gambar & video dari aplikasi lain (POST /v1/images/*, /v1/videos/generations) ikut disimpan ke Galeri

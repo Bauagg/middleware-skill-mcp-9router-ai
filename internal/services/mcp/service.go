@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -451,13 +452,28 @@ func (s *Service) pick(ctx context.Context, conns []*conn, query string) []llmto
 		usable[c] = hasForwardHeaders(ctx, c.cfg) // false: butuh konteks dari aplikasi pemanggil yang tidak dibawa chat ini
 		mentioned[c] = mentions(query, c.cfg.Keywords)
 	}
-	var out []llmtool.Spec
-	for _, h := range buildIndex(conns).score(query) {
-		if len(out) == s.opt.MaxTools {
-			break
-		}
+	hits := buildIndex(conns).score(query)
+	matched := map[*conn]bool{} // server yang minimal satu tool-nya cocok
+	for _, h := range hits {
 		if c := h.entry.conn; usable[c] && (h.score >= s.opt.MinScore || mentioned[c]) {
-			out = append(out, llmtool.Spec{Name: h.entry.name, Source: c.name, Definition: h.entry.spec})
+			matched[c] = true
+		}
+	}
+	core := func(h scored) bool { return slices.Contains(h.entry.conn.cfg.CoreTools, h.entry.tool.Name) }
+	var out []llmtool.Spec
+	add := func(h scored) {
+		if len(out) < s.opt.MaxTools {
+			out = append(out, llmtool.Spec{Name: h.entry.name, Source: h.entry.conn.name, Definition: h.entry.spec})
+		}
+	}
+	for _, h := range hits {
+		if matched[h.entry.conn] && core(h) {
+			add(h)
+		}
+	}
+	for _, h := range hits {
+		if c := h.entry.conn; usable[c] && !core(h) && (h.score >= s.opt.MinScore || mentioned[c]) {
+			add(h)
 		}
 	}
 	return out

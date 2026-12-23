@@ -30,6 +30,20 @@ func TestPickByKeyword(t *testing.T) {
 		}
 	}
 
+	// tool pokok selalu ikut dan paling depan, walau tool lain lebih mirip pesan
+	luma.cfg.CoreTools = []string{"data_query", "data_model"}
+	luma.tools = append(luma.tools, clients.MCPTool{Name: "karyawan_docs", Description: "karyawan karyawan stok"})
+	s.opt.MaxTools = 2
+	for _, spec := range s.pick(context.Background(), []*conn{luma}, "evaluasi stok dan karyawan") {
+		if spec.Name != "luma__data_query" && spec.Name != "luma__data_model" {
+			t.Errorf("tool pokok tergeser oleh %s", spec.Name)
+		}
+	}
+	if got := s.pick(context.Background(), []*conn{luma}, "buatkan puisi tentang hujan"); len(got) != 0 {
+		t.Errorf("tool pokok ikut di pesan yang tidak cocok: %s", got[0].Name)
+	}
+	luma.cfg.CoreTools, s.opt.MaxTools = nil, 4
+
 	// server yang butuh konteks aplikasi pemanggil tidak ditawarkan tanpa konteks itu
 	luma.cfg.ForwardHeaders = []string{"X-Luma-Context"}
 	if got := s.pick(context.Background(), []*conn{luma}, "karyawan berapa"); len(got) != 0 {
