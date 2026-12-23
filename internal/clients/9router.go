@@ -48,14 +48,15 @@ type Result struct {
 type fallbackKey struct{}
 
 // WithFallback membuat Forward menahan respons gagal dari 9Router (dan
-// kegagalan menghubunginya) bila accept(status) true: tidak ada yang ditulis
-// ke client, dan Result.Fallback diisi supaya pemanggil menjawab sendiri.
-func WithFallback(ctx context.Context, accept func(status int) bool) context.Context {
+// kegagalan menghubunginya) bila accept(status, body) true: tidak ada yang
+// ditulis ke client, dan Result.Fallback diisi supaya pemanggil menjawab
+// sendiri. body adalah isi error-nya (maksimal 64 KB).
+func WithFallback(ctx context.Context, accept func(status int, body []byte) bool) context.Context {
 	return context.WithValue(ctx, fallbackKey{}, accept)
 }
 
-func fallbackFrom(ctx context.Context) func(int) bool {
-	f, _ := ctx.Value(fallbackKey{}).(func(int) bool)
+func fallbackFrom(ctx context.Context) func(int, []byte) bool {
+	f, _ := ctx.Value(fallbackKey{}).(func(int, []byte) bool)
 	return f
 }
 
@@ -101,6 +102,12 @@ func (t *teeBody) Read(p []byte) (int, error) {
 		_, _ = t.sink.Write(p[:n])
 	}
 	return n, err
+}
+
+// prefixedBody adalah body yang sebagian isinya sudah dibaca lalu dikembalikan.
+type prefixedBody struct {
+	io.Reader
+	io.Closer
 }
 
 // NewNineRouter membuat klien 9Router. Middleware tidak punya 9Router sendiri:
@@ -151,12 +158,16 @@ func NewNineRouter(allowPrivate bool) *NineRouter {
 		FlushInterval: -1,
 
 		ModifyResponse: func(resp *http.Response) error {
-			if accept := fallbackFrom(resp.Request.Context()); accept != nil && resp.StatusCode/100 != 2 && accept(resp.StatusCode) {
-				if obs := observerFrom(resp.Request.Context()); obs != nil {
-					raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-					obs.status, obs.fallback, obs.upstream = resp.StatusCode, true, upstreamMessage(raw)
+			if accept := fallbackFrom(resp.Request.Context()); accept != nil && resp.StatusCode/100 != 2 {
+				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				if accept(resp.StatusCode, raw) {
+					if obs := observerFrom(resp.Request.Context()); obs != nil {
+						obs.status, obs.fallback, obs.upstream = resp.StatusCode, true, upstreamMessage(raw)
+					}
+					return errHeldBack // ErrorHandler dipanggil, body ditutup proxy
 				}
-				return errHeldBack // ErrorHandler dipanggil, body ditutup proxy
+				// tidak ditahan: yang sudah dibaca dikembalikan ke depan body
+				resp.Body = &prefixedBody{Reader: io.MultiReader(bytes.NewReader(raw), resp.Body), Closer: resp.Body}
 			}
 			if obs := observerFrom(resp.Request.Context()); obs != nil {
 				obs.status = resp.StatusCode
@@ -188,7 +199,7 @@ func NewNineRouter(allowPrivate bool) *NineRouter {
 			if obs != nil {
 				obs.status = status
 			}
-			if accept := fallbackFrom(r.Context()); accept != nil && obs != nil && accept(status) {
+			if accept := fallbackFrom(r.Context()); accept != nil && obs != nil && accept(status, nil) {
 				logger.Warn("9Router gagal, dialihkan ke cadangan", zap.Error(err), zap.String("path", r.URL.Path))
 				obs.fallback, obs.upstream = true, msg
 				return
