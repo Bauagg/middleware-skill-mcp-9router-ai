@@ -177,7 +177,7 @@ func (s *Service) requireEnabled() error {
 
 // probeMCP memeriksa apakah server MCP di endpoint sudah menjawab daftar tool.
 func probeMCP(ctx context.Context, endpoint string) error {
-	c := clients.NewMCPClient("probe", endpoint, nil, nil)
+	c := clients.NewMCPClient("probe", endpoint, nil, nil, nil)
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

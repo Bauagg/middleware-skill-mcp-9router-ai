@@ -6,6 +6,7 @@ package userctx
 
 import (
 	"context"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -54,6 +55,21 @@ type routerKeyCtx struct{}
 type routerModelCtx struct{}
 
 type routerURLCtx struct{}
+
+type requestHeaderCtx struct{}
+
+// WithRequestHeader menyimpan header request yang memulai chat, supaya server MCP
+// bisa dikirimi header yang ia minta lewat forward_headers di mcp.json (mis.
+// X-Luma-Context dari backend Luma). Middleware hanya meneruskan, tidak membaca isinya.
+func WithRequestHeader(ctx context.Context, h http.Header) context.Context {
+	return context.WithValue(ctx, requestHeaderCtx{}, h)
+}
+
+// RequestHeader adalah header request yang memulai chat (nil bila tidak ada).
+func RequestHeader(ctx context.Context) http.Header {
+	h, _ := ctx.Value(requestHeaderCtx{}).(http.Header)
+	return h
+}
 
 // Valid melaporkan apakah user_id berformat benar.
 func Valid(id string) bool { return idRe.MatchString(id) }

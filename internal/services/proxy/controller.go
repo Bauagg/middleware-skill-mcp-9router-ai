@@ -103,7 +103,9 @@ func (h *Controller) Handle(c *gin.Context) {
 			"header "+userctx.Header+" wajib diisi (huruf, angka, . _ @ : -, maks 128)", "invalid_request_error"))
 		return
 	}
-	c.Request = c.Request.WithContext(userctx.With(c.Request.Context(), user))
+	ctx := userctx.With(c.Request.Context(), user)
+	// header request ini ikut dibawa: server MCP dengan forward_headers (mis. Luma) menerimanya per panggilan tool
+	c.Request = c.Request.WithContext(userctx.WithRequestHeader(ctx, c.Request.Header.Clone()))
 
 	start := time.Now()
 

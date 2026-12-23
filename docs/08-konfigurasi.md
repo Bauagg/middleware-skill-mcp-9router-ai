@@ -121,6 +121,7 @@ Alamat, key, dan model 9Router **tidak** diatur di `.env`. Setiap user mengirim 
 | Variabel | Bawaan | Keterangan |
 |---|---|---|
 | `MCP_CONFIG_PATH` | `mcp.json` | File daftar server MCP. Tidak ada = MCP mati. |
+| `LUMA_MCP_API_KEY` | (kosong) | Key user luma-mcp untuk server `luma` di `mcp.json`. Kosong = server itu dimatikan. |
 | `MCP_TOKEN_KEY` | - | Kunci enkripsi token login (64 karakter hex, `openssl rand -hex 32`). **Wajib** bila ada server aktif. Jangan diganti setelah login. |
 | `MCP_MAX_TOOLS` | `8` | Tool maksimal per request (0 = tool tidak dipakai di chat) |
 | `MCP_TOOL_MIN_SCORE` | `1.0` | Skor BM25 minimal sebuah tool supaya dikirim |
@@ -155,3 +156,21 @@ Di dalam container, compose selalu memaksa `APP_ENV=production`, `GIN_MODE=relea
 | Embedding | belum ada (9Router belum punya provider embedding) |
 
 Jangan memakai model `kr/*`, karena saat ini selalu ditolak 9Router.
+
+### Meneruskan header ke server MCP (`forward_headers`)
+
+Server di `mcp.json` bisa meminta header dari request chat diteruskan apa adanya di setiap panggilan tool, mis. server
+`luma`:
+
+```json
+"luma": {
+  "url": "http://luma-mcp:8090/mcp",
+  "headers": { "X-Api-Key": "${LUMA_MCP_API_KEY}" },
+  "forward_headers": ["X-Luma-Context"]
+}
+```
+
+`X-Luma-Context` dibuat dan ditandatangani backend Luma (usaha, environment, email user); middleware tidak membaca atau
+mengubahnya, dan hanya luma-mcp yang bisa memeriksanya. Tool server itu hanya ditawarkan ke model pada chat yang membawa
+semua header di `forward_headers`, jadi chat dari web middleware (tanpa konteks Luma) tidak melihatnya. Header yang
+nilainya `${ENV}` kosong mematikan server itu.

@@ -23,6 +23,12 @@ type ServerConfig struct {
 	// memakai API key, bukan OAuth. Nilai boleh memakai ${NAMA_ENV} supaya
 	// rahasianya tetap di .env, mis. {"Authorization": "Bearer ${X_TOKEN}"}.
 	Headers map[string]string `json:"headers,omitempty"`
+
+	// ForwardHeaders adalah header request chat yang diteruskan apa adanya ke server
+	// ini di setiap panggilan tool, mis. ["X-Luma-Context"]: konteks yang ditandatangani
+	// aplikasi pemanggil (backend Luma) dan hanya bisa dibaca server tujuan. Tool server
+	// ini hanya ditawarkan ke model bila request chat membawa semua header itu.
+	ForwardHeaders []string `json:"forward_headers,omitempty"`
 }
 
 // IsEnabled melaporkan apakah server dipakai.

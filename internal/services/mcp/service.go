@@ -146,6 +146,12 @@ type Service struct {
 func NewService(repo *Repository, box *secretbox.Box, cfg *FileConfig, opt Options) *Service {
 	s := &Service{repo: repo, box: box, opt: opt, conns: map[string]*conn{}, userDefs: map[string]userDefsEntry{}}
 	for name, sc := range cfg.Servers {
+		// header berisi ${ENV} yang kosong (mis. API key belum diisi di .env): server dimatikan, bukan gagal terus
+		if missing := missingEnv(sc.Headers); len(missing) > 0 && sc.IsEnabled() {
+			off := false
+			sc.Enabled = &off
+			logger.Info("server mcp dimatikan: env header kosong", zap.String("server", name), zap.Strings("env", missing))
+		}
 		s.global = append(s.global, serverDef{Name: name, Cfg: sc})
 	}
 	sort.Slice(s.global, func(i, j int) bool { return s.global[i].Name < s.global[j].Name })
@@ -283,7 +289,7 @@ func (s *Service) connFor(user string, d serverDef) *conn {
 	}
 	c := &conn{user: user, name: d.Name, shared: d.Shared, cfg: d.Cfg, state: StateConnecting, lastUsed: time.Now()}
 	c.tokens = &tokenHandler{svc: s, user: user, server: d.Name}
-	c.client = clients.NewMCPClient(d.Name, d.Cfg.URL, expandHeaders(d.Cfg.Headers), c.tokens)
+	c.client = clients.NewMCPClient(d.Name, d.Cfg.URL, expandHeaders(d.Cfg.Headers), d.Cfg.ForwardHeaders, c.tokens)
 	s.conns[key] = c
 	return c
 }
@@ -439,6 +445,9 @@ func (s *Service) Select(ctx context.Context, query string) []llmtool.Spec {
 		if h.score < s.opt.MinScore || len(out) == s.opt.MaxTools {
 			break
 		}
+		if !hasForwardHeaders(ctx, h.entry.conn.cfg) {
+			continue // server ini butuh konteks dari aplikasi pemanggil yang tidak dibawa chat ini
+		}
 		out = append(out, llmtool.Spec{Name: h.entry.name, Source: h.entry.conn.name, Definition: h.entry.spec})
 	}
 	return out
@@ -457,6 +466,10 @@ func (s *Service) Call(ctx context.Context, name, args string) llmtool.Result {
 	e := buildIndex(s.existing(ctx, userctx.From(ctx))).byName[name]
 	if e == nil {
 		return llmtool.Result{Text: "tool " + name + " tidak dikenal atau servernya sedang tidak terhubung", IsError: true}
+	}
+	if !hasForwardHeaders(ctx, e.conn.cfg) {
+		return llmtool.Result{Text: "tool " + name + " hanya bisa dipakai lewat aplikasi yang mengirim " +
+			strings.Join(e.conn.cfg.ForwardHeaders, ", "), IsError: true}
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, s.opt.ToolTimeout)
@@ -764,7 +777,7 @@ func (s *Service) AddServer(ctx context.Context, user, name, rawURL string, keyw
 
 	// cek: apakah benar server MCP? (401 = server MCP yang butuh login, sah)
 	note := ""
-	probe := clients.NewMCPClient(name, u.String(), nil, nil)
+	probe := clients.NewMCPClient(name, u.String(), nil, nil, nil)
 	pctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	_, perr := probe.ListTools(pctx)
 	cancel()
@@ -1190,6 +1203,35 @@ func normalizeSchema(raw json.RawMessage) map[string]any {
 		m["properties"] = map[string]any{}
 	}
 	return m
+}
+
+// hasForwardHeaders melaporkan apakah request chat di ctx membawa semua header
+// yang diteruskan ke server ini (selalu true bila server tidak meminta apa pun).
+func hasForwardHeaders(ctx context.Context, cfg ServerConfig) bool {
+	if len(cfg.ForwardHeaders) == 0 {
+		return true
+	}
+	src := userctx.RequestHeader(ctx)
+	for _, name := range cfg.ForwardHeaders {
+		if src == nil || src.Get(name) == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// missingEnv adalah nama env yang dipakai nilai header (${NAMA}) tetapi kosong.
+func missingEnv(h map[string]string) []string {
+	var out []string
+	for _, v := range h {
+		os.Expand(v, func(name string) string {
+			if os.Getenv(name) == "" {
+				out = append(out, name)
+			}
+			return ""
+		})
+	}
+	return out
 }
 
 // expandHeaders mengganti ${NAMA_ENV} di nilai header dengan isi env.
