@@ -49,6 +49,7 @@ import (
 const (
 	listTimeout      = 30 * time.Second
 	firstListTimeout = 10 * time.Second // percobaan pertama saat chat: jangan menahan jawaban lama
+	listRetryAfter   = 15 * time.Second // jeda sebelum server yang gagal dicoba lagi saat chat
 	loginTimeout     = 30 * time.Second
 	descMaxRunes     = 1500 // deskripsi tool yang dikirim ke model dipotong supaya hemat token
 	clientName       = "middleware-skill-ai"
@@ -104,9 +105,16 @@ type conn struct {
 	err         string
 	tools       []clients.MCPTool
 	refreshedAt *time.Time
-	tried       bool
+	failedAt    time.Time // percobaan gagal terakhir
 	refreshing  bool
 	lastUsed    time.Time
+}
+
+// needsFirstList melaporkan bahwa daftar tool server belum pernah didapat, jadi chat perlu menunggunya. Server yang
+// tadi mati (misalnya sedang di-deploy) dicoba lagi, dengan jeda supaya server mati tidak menahan setiap chat.
+// Dipanggil sambil memegang c.mu.
+func (c *conn) needsFirstList(now time.Time) bool {
+	return c.refreshedAt == nil && now.Sub(c.failedAt) > listRetryAfter
 }
 
 // toolEntry adalah satu tool di index milik seorang user.
@@ -311,8 +319,8 @@ func (s *Service) existing(ctx context.Context, user string) []*conn {
 	return out
 }
 
-// ensure menyiapkan koneksi user ke semua server aktifnya. Server yang belum
-// pernah dicoba diambil daftar tool-nya sekarang (bersamaan, dibatasi
+// ensure menyiapkan koneksi user ke semua server aktifnya. Server yang daftar
+// tool-nya belum pernah didapat diambil sekarang (bersamaan, dibatasi
 // firstListTimeout); yang sudah lama diperbarui di latar belakang.
 func (s *Service) ensure(ctx context.Context, user string) []*conn {
 	var out []*conn
@@ -323,11 +331,11 @@ func (s *Service) ensure(ctx context.Context, user string) []*conn {
 		}
 		c := s.connFor(user, d)
 		c.mu.Lock()
-		tried, busy := c.tried, c.refreshing
+		first, busy := c.needsFirstList(time.Now()), c.refreshing
 		stale := s.opt.RefreshInterval > 0 && (c.refreshedAt == nil || time.Since(*c.refreshedAt) > s.opt.RefreshInterval)
 		c.mu.Unlock()
 		switch {
-		case !tried:
+		case first:
 			wg.Add(1)
 			go func(c *conn) {
 				defer wg.Done()
@@ -359,7 +367,7 @@ func (s *Service) refresh(ctx context.Context, c *conn, timeout time.Duration) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.refreshing, c.tried = false, true
+	c.refreshing = false
 	switch {
 	case err == nil:
 		c.state, c.err, c.tools, c.refreshedAt = StateConnected, "", tools, &now
@@ -368,7 +376,7 @@ func (s *Service) refresh(ctx context.Context, c *conn, timeout time.Duration) {
 		c.state, c.err, c.tools, c.refreshedAt = StateNeedsLogin, "", nil, &now
 	default:
 		// daftar tool lama tetap dipakai bila gagal sesaat
-		c.state, c.err = StateError, err.Error()
+		c.state, c.err, c.failedAt = StateError, err.Error(), now
 		logger.Warn("mcp gagal mengambil daftar tool", zap.String("user", c.user), zap.String("server", c.name), zap.Error(err))
 	}
 }
