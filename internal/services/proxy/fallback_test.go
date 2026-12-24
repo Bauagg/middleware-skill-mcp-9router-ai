@@ -14,14 +14,20 @@ import (
 )
 
 type fakeFallback struct {
-	can   bool
-	calls int
+	can     bool
+	cooling bool
+	err     error
+	calls   int
 }
 
-func (f *fakeFallback) CanChat(context.Context) bool { return f.can }
+func (f *fakeFallback) CanChat(context.Context) bool    { return f.can }
+func (f *fakeFallback) HasAccount(context.Context) bool { return f.can || f.cooling }
 
 func (f *fakeFallback) Chat(context.Context, []clients.ChatMessage) (string, string, error) {
 	f.calls++
+	if f.err != nil {
+		return "", "", f.err
+	}
 	return "jawaban cadangan", "Gemini (akun tes)", nil
 }
 

@@ -142,6 +142,8 @@ type Memory interface {
 // tidak terjangkau); aiaccount.Service memenuhinya.
 type Fallback interface {
 	CanChat(ctx context.Context) bool
+	// HasAccount: ada akun yang terhubung, walau limitnya sedang habis
+	HasAccount(ctx context.Context) bool
 	Chat(ctx context.Context, messages []clients.ChatMessage) (text, model string, err error)
 }
 
@@ -213,6 +215,7 @@ func (s *Service) ForwardChat(w http.ResponseWriter, r *http.Request, p *Prepare
 		out.fail(res.Status, err.Error(), "upstream_error")
 		return clients.Result{Status: res.Status}
 	}
+	markAccount(w)
 	out.text(text)
 	out.finish(model, text, "stop", nil, false)
 	return clients.Result{Status: http.StatusOK}
@@ -914,6 +917,7 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 			text, model, ferr := s.fallbackChat(ctx, out, p, messages, status, upstream)
 			if ferr == nil {
 				onText(text)
+				markAccount(w)
 				res.Status = http.StatusOK
 				out.finish(model, allText.String(), "stop", res.Usage, includeUsage)
 				return res

@@ -449,6 +449,11 @@ type candidate struct {
 // usable mengambil akun milik user request ini yang boleh dipakai untuk jenis
 // ini, urut prioritas provider lalu akun. Akun user lain tidak pernah dipakai.
 func (s *Service) usable(ctx context.Context, kind string) ([]candidate, error) {
+	return s.connected(ctx, kind, false)
+}
+
+// connected seperti usable; withCooling ikut mengambil akun yang limitnya sedang habis.
+func (s *Service) connected(ctx context.Context, kind string, withCooling bool) ([]candidate, error) {
 	owner := userctx.From(ctx)
 	if owner == "" {
 		return nil, nil
@@ -471,7 +476,7 @@ func (s *Service) usable(ctx context.Context, kind string) ([]candidate, error) 
 		for j := range accs {
 			a := &accs[j]
 			until := cooldownUntil(a, kind)
-			if a.ProviderID == p.ID && a.Enabled && a.Status != StatusNeedsLogin && (until == nil || now.After(*until)) {
+			if a.ProviderID == p.ID && a.Enabled && a.Status != StatusNeedsLogin && (withCooling || until == nil || now.After(*until)) {
 				out = append(out, candidate{acc: a, p: p, d: s.drivers[p.Driver]})
 			}
 		}
@@ -552,6 +557,16 @@ func (s *Service) addUsage(id, column string) {
 
 // CanChat melaporkan apakah user request ini punya akun yang bisa menjawab chat.
 func (s *Service) CanChat(ctx context.Context) bool { return s.HasUsable(ctx, kindText) }
+
+// HasAccount melaporkan apakah user request ini punya akun chat yang terhubung,
+// termasuk yang limitnya sedang habis.
+func (s *Service) HasAccount(ctx context.Context) bool {
+	if !s.Enabled() {
+		return false
+	}
+	c, err := s.connected(ctx, kindText, true)
+	return err == nil && len(c) > 0
+}
 
 // Chat menjawab percakapan dengan akun AI user yang tersedia. model berisi
 // nama provider dan akun yang menjawab.

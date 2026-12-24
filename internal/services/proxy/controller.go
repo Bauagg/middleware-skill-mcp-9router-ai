@@ -108,10 +108,18 @@ func (h *Controller) Handle(c *gin.Context) {
 	c.Request = c.Request.WithContext(userctx.WithRequestHeader(ctx, c.Request.Header.Clone()))
 
 	start := time.Now()
+	source := strings.TrimSpace(c.GetHeader(SourceHeader))
 
-	prepared, ok := h.injectSkill(c)
+	prepared, byAccount, ok := h.injectSkill(c, source)
 	if !ok {
 		return
+	}
+	if byAccount {
+		if result, done := h.service.ChatWithAccount(c.Writer, c.Request, prepared, source); done {
+			h.service.RecordUsage(prepared, result, time.Since(start))
+			h.service.Learn(withoutRouter(c.Request.Context()), prepared)
+			return
+		}
 	}
 
 	// dengan tool MCP, middleware menjalankan putaran panggil-tool sendiri;
@@ -127,8 +135,9 @@ func (h *Controller) Handle(c *gin.Context) {
 }
 
 // injectSkill membaca body, menyisipkan skill, lalu menggantinya pada request.
-// Mengembalikan false bila body tidak bisa dibaca (respons error sudah dikirim).
-func (h *Controller) injectSkill(c *gin.Context) (*Prepared, bool) {
+// byAccount: chat ini dijawab akun AI user lebih dulu (lihat SourceHeader).
+// ok false bila body tidak bisa dibaca (respons error sudah dikirim).
+func (h *Controller) injectSkill(c *gin.Context, source string) (prepared *Prepared, byAccount, ok bool) {
 	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes))
 	if err != nil {
 		status, msg := http.StatusBadRequest, "Body request tidak bisa dibaca"
@@ -138,7 +147,7 @@ func (h *Controller) injectSkill(c *gin.Context) (*Prepared, bool) {
 		}
 		c.Data(status, "application/json", clients.OpenAIErrorBody(msg, "invalid_request_error"))
 		c.Abort()
-		return nil, false
+		return nil, false, false
 	}
 
 	// lampiran file (PDF, Word, Excel, CSV, ...) dibaca menjadi teks;
@@ -153,12 +162,16 @@ func (h *Controller) injectSkill(c *gin.Context) (*Prepared, bool) {
 		UserID:         userctx.From(c.Request.Context()),
 		ConversationID: c.GetHeader("X-Conversation-Id"),
 	}
-	prepared, err := h.service.Prepare(c.Request.Context(), raw, meta)
+	ctx := c.Request.Context()
+	if byAccount = h.service.AccountTurn(ctx, source, raw); byAccount {
+		ctx = withoutRouter(ctx)
+	}
+	prepared, err = h.service.Prepare(ctx, raw, meta)
 	if errors.Is(err, ErrModelRequired) {
 		c.Data(http.StatusBadRequest, "application/json", clients.OpenAIErrorBody(
 			"field model wajib diisi dengan model 9Router milikmu", "invalid_request_error"))
 		c.Abort()
-		return nil, false
+		return nil, false, false
 	}
 	if err != nil {
 		// skill hanya bonus: request tetap diteruskan apa adanya
@@ -178,7 +191,7 @@ func (h *Controller) injectSkill(c *gin.Context) (*Prepared, bool) {
 		c.Header("X-Skill", headerSafe(prepared.Skill))
 		logger.Info("skill disisipkan", zap.String("skill", prepared.Skill), zap.Float64("score", prepared.Score))
 	}
-	return prepared, true
+	return prepared, byAccount, true
 }
 
 // headerSafe membuang karakter yang tidak boleh ada di nilai header.

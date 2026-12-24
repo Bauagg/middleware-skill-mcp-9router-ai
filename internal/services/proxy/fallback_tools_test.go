@@ -19,7 +19,8 @@ type scriptedFallback struct {
 	seen    [][]clients.ChatMessage
 }
 
-func (f *scriptedFallback) CanChat(context.Context) bool { return true }
+func (f *scriptedFallback) CanChat(context.Context) bool    { return true }
+func (f *scriptedFallback) HasAccount(context.Context) bool { return true }
 
 func (f *scriptedFallback) Chat(_ context.Context, m []clients.ChatMessage) (string, string, error) {
 	f.seen = append(f.seen, m)
