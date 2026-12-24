@@ -148,7 +148,7 @@ func NewNineRouter(allowPrivate bool) *NineRouter {
 			if key := userctx.RouterKey(pr.In.Context()); key != "" {
 				out.Header.Set("Authorization", "Bearer "+key)
 			}
-			for _, h := range []string{"X-Api-Key", "X-Router-Key", "X-Router-Url", "X-User-Id"} {
+			for _, h := range []string{"X-Api-Key", "X-Router-Key", "X-Router-Url", "X-User-Id", "X-Ai-Source"} {
 				out.Header.Del(h)
 			}
 		},
