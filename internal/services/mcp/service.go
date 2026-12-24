@@ -454,6 +454,11 @@ func (s *Service) pick(ctx context.Context, conns []*conn, query string) []llmto
 	}
 	hits := buildIndex(conns).score(query)
 	matched := map[*conn]bool{} // server yang minimal satu tool-nya cocok
+	for _, c := range conns {
+		// aplikasi yang mengirim konteksnya sendiri (mis. Luma) selalu bertanya tentang datanya, jadi tool pokoknya
+		// ikut walau pesannya hanya "lanjut" atau "bagi yang tadi"
+		matched[c] = usable[c] && len(c.cfg.ForwardHeaders) > 0
+	}
 	for _, h := range hits {
 		if c := h.entry.conn; usable[c] && (h.score >= s.opt.MinScore || mentioned[c]) {
 			matched[c] = true

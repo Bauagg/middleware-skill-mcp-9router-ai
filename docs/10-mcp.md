@@ -83,7 +83,7 @@ Server bawaan didaftarkan di file `mcp.json` (lokasi diatur `MCP_CONFIG_PATH`). 
 | `url` | ya | Endpoint MCP **Streamable HTTP**. |
 | `enabled` | tidak | `false` = dilewati. Bawaan `true`. |
 | `keywords` | tidak | Kata yang ikut dicocokkan dengan pesan user saat memilih tool, seperti `keywords` skill. |
-| `core_tools` | tidak | Nama tool pokok: selalu ikut dan didahulukan begitu pesan cocok dengan server ini, supaya tidak tergeser `MCP_MAX_TOOLS`. |
+| `core_tools` | tidak | Nama tool pokok: selalu ikut dan didahulukan begitu pesan cocok dengan server ini, supaya tidak tergeser `MCP_MAX_TOOLS`. Untuk server dengan `forward_headers`, tool pokok selalu ikut bila request membawa header itu. |
 | `result_max_tokens` | tidak | Batas token satu hasil tool server ini, menggantikan `MCP_TOOL_RESULT_MAX_TOKENS`. Luma memakai 80000. |
 | `headers` | tidak | Header untuk server yang memakai API key, bukan OAuth. `${NAMA_ENV}` diganti isi `.env`. Server dengan `headers` memakai key yang sama untuk semua user. |
 

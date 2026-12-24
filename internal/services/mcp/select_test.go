@@ -2,10 +2,12 @@ package mcp
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/Bauagg/middleware-skill-ai/internal/clients"
+	"github.com/Bauagg/middleware-skill-ai/internal/pkg/userctx"
 )
 
 // Hanya satu server yang tersambung: kata kuncinya ada di semua tool, jadi
@@ -51,6 +53,13 @@ func TestPickByKeyword(t *testing.T) {
 	}
 
 	// tool server lain yang tidak disebut tidak ikut
+	// dengan konteks itu, tool pokoknya selalu ikut walau pesannya tidak menyebut data apa pun
+	withLuma := userctx.WithRequestHeader(context.Background(), http.Header{"X-Luma-Context": {"token"}})
+	luma.cfg.CoreTools = []string{"data_query", "data_model"}
+	if got := s.pick(withLuma, []*conn{luma}, "ya lanjut"); len(got) != 2 {
+		t.Errorf("pesan lanjutan dari Luma membawa %d tool, seharusnya 2 tool pokok", len(got))
+	}
+	luma.cfg.CoreTools = nil
 	luma.cfg.ForwardHeaders = nil
 	canva := &conn{name: "canva", cfg: ServerConfig{Keywords: []string{"desain"}}, tools: []clients.MCPTool{{Name: "create_design"}}}
 	for _, spec := range s.pick(context.Background(), []*conn{canva, luma}, "stok berapa") {

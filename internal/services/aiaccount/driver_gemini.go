@@ -66,11 +66,40 @@ func (g *geminiSession) Secret() (map[string]string, bool) { return g.s.Cookies(
 // Chat mengirim seluruh percakapan sebagai satu pesan: Gemini Web tidak
 // mengenal pesan system dan riwayat dari luar, jadi keduanya ditulis sebagai teks.
 func (g *geminiSession) Chat(ctx context.Context, messages []clients.ChatMessage) (string, error) {
-	r, err := g.s.Generate(ctx, transcript(messages, maxPromptRunes))
+	return chatPlain(messages, func(m []clients.ChatMessage) (string, error) {
+		r, err := g.s.Generate(ctx, transcript(m, maxPromptRunes))
+		if err != nil {
+			return "", geminiErr(err)
+		}
+		return strings.TrimSpace(r.Text), nil
+	})
+}
+
+// plainTextRule menahan komponen tampilan yang hanya dikenal gemini.google.com.
+const plainTextRule = "Jawab dengan teks dan markdown biasa (tabel boleh). Jangan memakai widget, simulasi interaktif, atau tag seperti <TemplateWidget> dan <Elicitation>."
+
+const rewriteAsText = "Tulis ulang jawabanmu di atas sebagai teks dan tabel markdown biasa, dengan angka yang sama. Ganti isi widget-nya dengan tabel. Langsung jawabannya saja, tanpa menyebut penulisan ulang ini."
+
+// chatPlain meminta jawaban dan memastikan hasilnya teks biasa. Bila Gemini
+// tetap memakai widget, jawabannya diminta ditulis ulang satu kali, karena
+// angka di dalam widget ikut hilang kalau hanya dibuang.
+func chatPlain(messages []clients.ChatMessage, ask func([]clients.ChatMessage) (string, error)) (string, error) {
+	messages = append([]clients.ChatMessage{{Role: "system", Content: plainTextRule}}, messages...)
+	raw, err := ask(messages)
 	if err != nil {
-		return "", geminiErr(err)
+		return "", err
 	}
-	text := strings.TrimSpace(r.Text)
+	text, lostContent := gw.StripWidgets(raw)
+	if lostContent {
+		again, err := ask(append(messages,
+			clients.ChatMessage{Role: "assistant", Content: raw},
+			clients.ChatMessage{Role: "user", Content: rewriteAsText}))
+		if err != nil {
+			logger.Warn("jawaban Gemini berisi widget dan gagal ditulis ulang", zap.Error(err))
+		} else if rewritten, _ := gw.StripWidgets(again); rewritten != "" {
+			text = rewritten
+		}
+	}
 	if text == "" {
 		return "", errors.New("Gemini tidak menjawab")
 	}
