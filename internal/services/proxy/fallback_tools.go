@@ -64,7 +64,10 @@ const fallbackRetryNote = "[Catatan sistem] Balasan terakhirmu menolak menjawab,
 // yang lebih panjang tidak diperiksa, supaya jawaban sungguhan tidak terbuang.
 const maxRefusalRunes = 200
 
-var refusalPhrases = []string{"tidak diprogram untuk", "tidak dirancang untuk", "tidak bisa membantu anda untuk itu"}
+// "hanya model bahasa", bukan "model bahasa": jawaban wajar atas "kamu siapa?"
+// juga menyebut dirinya model bahasa.
+var refusalPhrases = []string{"tidak diprogram untuk", "tidak dirancang untuk", "tidak bisa membantu anda untuk itu",
+	"hanya model bahasa", "hanya sebuah model bahasa", "hanyalah model bahasa", "hanya ai berbasis teks", "di luar kemampuan saya"}
 
 const fallbackGiveUpNote = "[Catatan sistem] Tool masih tersedia dan belum ada batas yang tercapai. Jangan meminta user bertanya ulang. " +
 	"Ambil data yang kurang sekarang: balas HANYA dengan blok JSON tool. Bila datanya memang tidak ada di daftar tool, jawab dengan data yang ada."

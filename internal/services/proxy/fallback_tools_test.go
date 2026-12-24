@@ -108,10 +108,12 @@ func lastMessage(seen [][]clients.ChatMessage) clients.ChatMessage {
 
 func TestIsRefusal(t *testing.T) {
 	for text, want := range map[string]bool{
-		"Saya hanya model bahasa dan tidak bisa membantu Anda untuk itu.":                       true,
-		"Ya, saya model bahasa buatan Google.":                                                  false,
-		"Omzet minggu ini Rp948.480.":                                                           false,
-		"Kasir ini tidak dirancang untuk grosir. " + strings.Repeat("Penjelasan panjang. ", 20): false,
+		"Saya hanya model bahasa dan tidak bisa membantu Anda untuk itu.":                                                   true,
+		"Ya, saya model bahasa buatan Google.":                                                                              false,
+		"Saya tidak bisa membantu Anda karena saya hanya model bahasa dan tidak mampu memahami dan merespons hal tersebut.": true,
+		"Saya adalah model bahasa buatan Google.":                                                                           false,
+		"Omzet minggu ini Rp948.480.":                                                                                       false,
+		"Kasir ini tidak dirancang untuk grosir. " + strings.Repeat("Penjelasan panjang. ", 20):                             false,
 	} {
 		if got := isRefusal(text); got != want {
 			t.Errorf("isRefusal(%q) = %v", text, got)
