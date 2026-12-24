@@ -105,8 +105,8 @@ type conn struct {
 	err         string
 	tools       []clients.MCPTool
 	refreshedAt *time.Time
-	failedAt    time.Time // percobaan gagal terakhir
-	refreshing  bool
+	failedAt    time.Time     // percobaan gagal terakhir
+	refreshing  chan struct{} // nil = tidak sedang mengambil daftar tool; ditutup saat selesai
 	lastUsed    time.Time
 }
 
@@ -331,7 +331,7 @@ func (s *Service) ensure(ctx context.Context, user string) []*conn {
 		}
 		c := s.connFor(user, d)
 		c.mu.Lock()
-		first, busy := c.needsFirstList(time.Now()), c.refreshing
+		first, busy := c.needsFirstList(time.Now()), c.refreshing != nil
 		stale := s.opt.RefreshInterval > 0 && (c.refreshedAt == nil || time.Since(*c.refreshedAt) > s.opt.RefreshInterval)
 		c.mu.Unlock()
 		switch {
@@ -350,24 +350,33 @@ func (s *Service) ensure(ctx context.Context, user string) []*conn {
 	return out
 }
 
-// refresh mengambil daftar tool satu koneksi dan memperbarui statusnya.
+// refresh mengambil daftar tool satu koneksi dan memperbarui statusnya. Bila
+// chat lain sedang mengambilnya, hasilnya ditunggu: tanpa itu chat yang datang
+// bersamaan setelah server hidup lagi berjalan tanpa tool.
 func (s *Service) refresh(ctx context.Context, c *conn, timeout time.Duration) {
-	c.mu.Lock()
-	if c.refreshing {
-		c.mu.Unlock()
-		return
-	}
-	c.refreshing = true
-	c.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
+
+	c.mu.Lock()
+	if running := c.refreshing; running != nil {
+		c.mu.Unlock()
+		select {
+		case <-running:
+		case <-ctx.Done():
+		}
+		return
+	}
+	done := make(chan struct{})
+	c.refreshing = done
+	c.mu.Unlock()
+
 	tools, err := c.client.ListTools(ctx)
 	now := time.Now()
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.refreshing = false
+	c.refreshing = nil
+	close(done)
 	switch {
 	case err == nil:
 		c.state, c.err, c.tools, c.refreshedAt = StateConnected, "", tools, &now
