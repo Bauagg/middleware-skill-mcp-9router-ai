@@ -30,6 +30,7 @@ const fallbackToolGuide = `Kamu bisa memakai tool di bawah ini untuk mengambil d
 Bila butuh tool, balas HANYA dengan satu blok JSON seperti ini, tanpa kalimat lain:
 {"tool": "nama_tool", "arguments": {}}
 Hasilnya akan dikirim kepadamu, lalu kamu boleh memakai tool lagi atau langsung menjawab.
+Pertanyaan tentang angka atau data usaha SELALU butuh tool, juga bila angkanya pernah disebut di percakapan sebelumnya. Jangan bilang datanya tidak tersedia sebelum mencoba tool.
 Bila tidak butuh tool, jawab user seperti biasa. Jangan mengarang data dan jangan menyebut nama tool atau JSON ke user.
 
 Daftar tool (nama, kegunaan, dan skema argumen):
