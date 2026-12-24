@@ -105,7 +105,7 @@ type conn struct {
 	err         string
 	tools       []clients.MCPTool
 	refreshedAt *time.Time
-	failedAt    time.Time // percobaan gagal terakhir
+	failedAt    time.Time     // percobaan gagal terakhir
 	refreshing  chan struct{} // nil = tidak sedang mengambil daftar tool; ditutup saat selesai
 	lastUsed    time.Time
 }
