@@ -36,7 +36,35 @@ Bila tidak butuh tool, jawab user seperti biasa. Jangan mengarang data dan janga
 Daftar tool (nama, kegunaan, dan skema argumen):
 `
 
-const fallbackLastStep = "\n\nJangan memakai tool lagi. Jawab user sekarang dengan data yang sudah ada."
+const fallbackLastStep = "Jangan memakai tool lagi. Jawab pertanyaan user itu sekarang dengan data yang sudah ada."
+
+const fallbackNextStep = "Bila datanya belum cukup, minta tool berikutnya sekarang: kamu masih boleh memakai tool dan user tidak perlu bertanya ulang. " +
+	"Bila sudah cukup, jawab pertanyaan user itu."
+
+// fallbackMinToolTime: akun AI lewat web butuh 10 sampai 50 detik per putaran,
+// jadi ToolMaxTime (diukur untuk 9Router) habis sebelum datanya diambil.
+const fallbackMinToolTime = 2 * time.Minute
+
+const fallbackRetryNote = "[Catatan sistem] Balasan terakhirmu menolak menjawab, padahal pertanyaan ini boleh dijawab. " +
+	"Jawab dari data di percakapan ini, atau minta tool bila datanya belum ada."
+
+// maxRefusalRunes: penolakan baku Gemini hanya satu atau dua kalimat. Jawaban
+// yang lebih panjang tidak diperiksa, supaya jawaban sungguhan tidak terbuang.
+const maxRefusalRunes = 200
+
+var refusalPhrases = []string{"tidak diprogram untuk", "tidak dirancang untuk", "tidak bisa membantu anda untuk itu"}
+
+var errAccountRefused = errors.New("akun AI menolak menjawab pertanyaan ini")
+
+// isRefusal mengenali penolakan baku Gemini, mis. "Saya tidak diprogram untuk
+// melakukan hal itu", yang kadang muncul untuk pertanyaan data biasa.
+func isRefusal(text string) bool {
+	if len([]rune(text)) > maxRefusalRunes {
+		return false
+	}
+	text = strings.ToLower(text)
+	return slices.ContainsFunc(refusalPhrases, func(p string) bool { return strings.Contains(text, p) })
+}
 
 // fallbackAnswer meminta jawaban akun AI cadangan, dan menjalankan tool yang
 // ditawarkan ke chat ini (p.ToolNames) bila model memintanya.
@@ -49,12 +77,22 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 
 	maxSteps := max(s.ToolMaxSteps, 1)
 	start := time.Now()
+	retried := false
 	for step := 1; ; step++ {
 		text, model, err := s.Fallback.Chat(ctx, messages)
 		if err != nil {
 			return "", "", err
 		}
 		name, args, ok := parseToolRequest(text, p.ToolNames)
+		if !ok && isRefusal(text) {
+			if retried {
+				return "", "", errAccountRefused
+			}
+			retried = true
+			messages = append(messages, clients.ChatMessage{Role: "user", Content: fallbackRetryNote + questionNote(p.Query)})
+			step--
+			continue
+		}
 		if !ok {
 			return text, model, nil
 		}
@@ -71,16 +109,30 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 			logger.Warn("tool chat gagal", zap.String("tool", name), zap.Int("step", step), zap.String("error", clipText(result, 300)))
 			result = "ERROR: " + result
 		}
-		if step < maxSteps && s.outOfTime(start) {
+		if step < maxSteps && s.fallbackOutOfTime(start) {
 			maxSteps = step
 		}
+		next := fallbackNextStep
 		if step == maxSteps {
-			result += fallbackLastStep
+			next = fallbackLastStep
 		}
+		// hasil tool menjadi pesan terakhir, jadi pertanyaannya ditulis lagi di bawahnya
+		result += questionNote(p.Query) + "\n" + next
 		messages = append(messages,
 			clients.ChatMessage{Role: "assistant", Content: fmt.Sprintf(`{"tool": %q, "arguments": %s}`, name, args)},
 			clients.ChatMessage{Role: "user", Content: toolResultPrefix + result})
 	}
+}
+
+func (s *Service) fallbackOutOfTime(start time.Time) bool {
+	return s.outOfTime(start) && time.Since(start) >= fallbackMinToolTime
+}
+
+func questionNote(question string) string {
+	if question == "" {
+		return ""
+	}
+	return "\n\n[Pertanyaan user yang harus dijawab]\n" + question
 }
 
 // fallbackTools menulis tool yang ditawarkan ke chat ini sebagai instruksi

@@ -48,6 +48,8 @@ func TestFallbackRunsTools(t *testing.T) {
 		{"memakai tool lalu menjawab", []string{ask, "Karyawanmu 7 orang."}, 200, 1, "Karyawanmu 7 orang."},
 		{"langsung menjawab", []string{"Halo juga."}, 200, 0, "Halo juga."},
 		{"tool yang tidak ditawarkan tidak dijalankan", []string{`{"tool": "hapus_semua", "arguments": {}}`}, 200, 0, "hapus_semua"},
+		{"menolak sekali lalu menjawab", []string{ask, "Saya adalah model bahasa, dan saya tidak dirancang untuk itu.", "Karyawanmu 7 orang."}, 200, 1, "Karyawanmu 7 orang."},
+		{"menolak terus", []string{ask, "Saya tidak diprogram untuk melakukan hal itu."}, 503, 1, "menolak menjawab"},
 		{"meminta tool terus", []string{ask}, 503, 2, "tanpa menjawab"},
 	}
 	for _, tc := range cases {
@@ -60,7 +62,7 @@ func TestFallbackRunsTools(t *testing.T) {
 
 			fb, tools := &scriptedFallback{replies: tc.replies}, &recordingTools{}
 			s := NewService(Deps{Upstream: clients.NewNineRouter(true), Fallback: fb, Tools: tools, ToolMaxSteps: 2})
-			p := &Prepared{Model: "m", ToolNames: []string{"luma__data_query"}, Body: []byte(`{"model":"m",
+			p := &Prepared{Model: "m", Query: "karyawanku berapa", ToolNames: []string{"luma__data_query"}, Body: []byte(`{"model":"m",
 				"messages":[{"role":"user","content":"karyawanku berapa"}],
 				"tools":[{"type":"function","function":{"name":"luma__data_query","description":"Data usaha","parameters":{"type":"object"}}}]}`)}
 			ctx := userctx.WithRouterKey(userctx.WithRouterURL(context.Background(), router.URL), "k")
@@ -84,8 +86,23 @@ func TestFallbackRunsTools(t *testing.T) {
 				}
 				if last := fb.seen[1][len(fb.seen[1])-1]; last.Role != "user" || !strings.Contains(last.Content, `"karyawans.count":"7"`) {
 					t.Fatalf("hasil tool tidak sampai ke cadangan: %+v", last)
+				} else if !strings.Contains(last.Content, "karyawanku berapa\n"+fallbackNextStep) {
+					t.Fatalf("pertanyaan user tidak diulang setelah hasil tool: %+v", last)
 				}
 			}
 		})
+	}
+}
+
+func TestIsRefusal(t *testing.T) {
+	for text, want := range map[string]bool{
+		"Saya hanya model bahasa dan tidak bisa membantu Anda untuk itu.":                       true,
+		"Ya, saya model bahasa buatan Google.":                                                  false,
+		"Omzet minggu ini Rp948.480.":                                                           false,
+		"Kasir ini tidak dirancang untuk grosir. " + strings.Repeat("Penjelasan panjang. ", 20): false,
+	} {
+		if got := isRefusal(text); got != want {
+			t.Errorf("isRefusal(%q) = %v", text, got)
+		}
 	}
 }
