@@ -49,6 +49,9 @@ func TestFallbackRunsTools(t *testing.T) {
 		{"langsung menjawab", []string{"Halo juga."}, 200, 0, "Halo juga."},
 		{"tool yang tidak ditawarkan tidak dijalankan", []string{`{"tool": "hapus_semua", "arguments": {}}`}, 200, 0, "hapus_semua"},
 		{"menolak sekali lalu menjawab", []string{ask, "Saya adalah model bahasa, dan saya tidak dirancang untuk itu.", "Karyawanmu 7 orang."}, 200, 1, "Karyawanmu 7 orang."},
+		{"dua tool dalam satu balasan", []string{ask + "\n" + `{"tool": "luma__data_query", "arguments": {"limit": 5}}`, "Karyawanmu 7 orang."}, 200, 2, "Karyawanmu 7 orang."},
+		{"menyerah lalu melanjutkan", []string{"Datanya belum sempat ditarik, silakan kirim ulang pertanyaannya.", ask, "Karyawanmu 7 orang."}, 200, 1, "Karyawanmu 7 orang."},
+		{"menyerah terus", []string{"Saya tidak punya akses ke data itu."}, 200, 0, "tidak punya akses"},
 		{"menolak terus", []string{ask, "Saya tidak diprogram untuk melakukan hal itu."}, 503, 1, "menolak menjawab"},
 		{"meminta tool terus", []string{ask}, 503, 2, "tanpa menjawab"},
 	}
@@ -84,7 +87,7 @@ func TestFallbackRunsTools(t *testing.T) {
 				if tools.calls[0] != `luma__data_query {"measures": ["karyawans.count"]}` {
 					t.Fatalf("argumen berubah: %s", tools.calls[0])
 				}
-				if last := fb.seen[1][len(fb.seen[1])-1]; last.Role != "user" || !strings.Contains(last.Content, `"karyawans.count":"7"`) {
+				if last := lastMessage(fb.seen); last.Role != "user" || !strings.Contains(last.Content, `"karyawans.count":"7"`) {
 					t.Fatalf("hasil tool tidak sampai ke cadangan: %+v", last)
 				} else if !strings.Contains(last.Content, "karyawanku berapa\n"+fallbackNextStep) {
 					t.Fatalf("pertanyaan user tidak diulang setelah hasil tool: %+v", last)
@@ -92,6 +95,15 @@ func TestFallbackRunsTools(t *testing.T) {
 			}
 		})
 	}
+}
+
+func lastMessage(seen [][]clients.ChatMessage) clients.ChatMessage {
+	for _, messages := range seen {
+		if m := messages[len(messages)-1]; strings.HasPrefix(m.Content, toolResultPrefix) {
+			return m
+		}
+	}
+	return clients.ChatMessage{}
 }
 
 func TestIsRefusal(t *testing.T) {
