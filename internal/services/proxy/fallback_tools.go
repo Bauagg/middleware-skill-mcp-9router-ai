@@ -120,6 +120,7 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 	if last := len(messages) - 1; messages[last].Role == "user" {
 		messages[last].Content += fallbackToolReminder
 	}
+	opening := messages
 
 	maxSteps := max(s.ToolMaxSteps, 1)
 	start := time.Now()
@@ -144,6 +145,11 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 				refused, note = true, fallbackRetryNote
 			case step <= maxSteps && giveUps < maxGiveUps && gaveUp(text) && !s.fallbackOutOfTime(start):
 				giveUps++
+				if len(data) == 0 && p.Query != "" {
+					// tanpa jawaban menyerahnya: Gemini cenderung mengulang sikapnya sendiri
+					messages = append(slices.Clone(opening[:len(opening)-1]), clients.ChatMessage{Role: "user", Content: askForDataPrompt(p.Query)})
+					continue
+				}
 				note = fallbackGiveUpNote
 			default:
 				return text, model, nil
@@ -172,6 +178,14 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 			clients.ChatMessage{Role: "user", Content: toolResultPrefix + result + questionNote(p.Query) + "\n" + next})
 		step++
 	}
+}
+
+// askForDataPrompt meminta permintaan datanya saja. Menulis JSON jarang ditolak
+// Gemini, sedangkan "berapa refund bulan ini" kadang dijawab seolah tool-nya mati.
+func askForDataPrompt(question string) string {
+	return "Tugasmu sekarang hanya menulis permintaan data, bukan menjawab. Pilih tool dan argumen yang mengambil data untuk pertanyaan di bawah, " +
+		"mulai dari query siap pakai yang cocok, lalu balas HANYA dengan blok JSON {\"tool\": ..., \"arguments\": {...}}. Sistem yang menjalankannya. " +
+		"Hanya bila tidak ada data yang cocok di daftar, jelaskan dengan ramah data apa yang belum tercatat.\n\n[Pertanyaan]\n" + question
 }
 
 // rescuePrompt memulai percakapan baru yang hanya berisi pertanyaan dan data
