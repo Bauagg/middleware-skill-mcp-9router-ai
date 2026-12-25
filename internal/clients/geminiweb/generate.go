@@ -147,11 +147,33 @@ func (s *Session) generate(ctx context.Context, prompt string, attached []any) (
 		}
 		return nil, err
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes))
+	body, err := readStream(io.LimitReader(resp.Body, maxReplyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("baca jawaban Gemini: %w", err)
+		return nil, fmt.Errorf("baca jawaban Gemini (%d byte diterima): %w", len(body), err)
 	}
 	return parseReply(string(body))
+}
+
+// reStreamEnd: envelope "e" menutup setiap respons. Di dalam teks jawaban tanda
+// kutipnya selalu di-escape, jadi tidak tertukar.
+var reStreamEnd = regexp.MustCompile(`\["e",\d+,[^\[\]"]*\]\]\s*$`)
+
+// readStream membaca respons sampai envelope penutup atau sampai sambungannya
+// ditutup, supaya sambungan yang dibiarkan terbuka tidak menahan jawaban yang
+// sudah lengkap.
+func readStream(r io.Reader) ([]byte, error) {
+	var body []byte
+	chunk := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(chunk)
+		body = append(body, chunk[:n]...)
+		if errors.Is(err, io.EOF) || reStreamEnd.Match(body[max(0, len(body)-200):]) {
+			return body, nil
+		}
+		if err != nil {
+			return body, err
+		}
+	}
 }
 
 func (s *Session) resetToken() {

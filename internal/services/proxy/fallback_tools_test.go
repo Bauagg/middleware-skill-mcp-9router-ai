@@ -149,6 +149,22 @@ func lastMessage(seen [][]clients.ChatMessage) clients.ChatMessage {
 	return clients.ChatMessage{}
 }
 
+// Jawaban yang menyerah tidak ikut dikirim lagi saat datanya diminta ulang.
+func TestFallbackAsksForDataAfterGivingUp(t *testing.T) {
+	const gaveUpText = "Maaf, saya belum bisa mengambil data refund."
+	fb := &scriptedFallback{replies: []string{gaveUpText, `{"tool": "luma__data_query", "arguments": {}}`, "Ada 4 refund."}}
+	s := NewService(Deps{Fallback: fb, Tools: &recordingTools{}, ToolMaxSteps: 3})
+	p := &Prepared{Query: "berapa refund", ToolNames: []string{"luma__data_query"}, Body: []byte(`{"tools":[{"function":{"name":"luma__data_query"}}]}`)}
+	text, _, err := s.fallbackAnswer(context.Background(), &toolWriter{}, p, []clients.ChatMessage{{Role: "user", Content: "berapa refund"}})
+	if err != nil || text != "Ada 4 refund." {
+		t.Fatalf("jawaban %q, error %v", text, err)
+	}
+	second := fb.seen[1]
+	if len(second) != 2 || second[0].Role != "system" || second[1].Content != askForDataPrompt("berapa refund") {
+		t.Fatalf("percakapan kedua: %+v", second)
+	}
+}
+
 func TestIsRefusal(t *testing.T) {
 	for text, want := range map[string]bool{
 		"Saya hanya model bahasa dan tidak bisa membantu Anda untuk itu.":                                                   true,
