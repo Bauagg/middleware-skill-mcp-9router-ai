@@ -39,3 +39,24 @@ func TestChatPlain(t *testing.T) {
 		})
 	}
 }
+
+func TestNoImageError(t *testing.T) {
+	cases := []struct {
+		name, text string
+		want       error // nil: error biasa
+	}{
+		{"alat gambar tidak ada", "I'm unable to generate that image right now because the image generation tool isn't available in this turn. If you'd like, try again later.", ErrUnsupported},
+		{"limit habis", "You've reached your image limit. Try again later.", ErrUsageLimit},
+		{"menolak isi", "Saya tidak bisa membuat gambar orang tersebut.", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := noImageError(tc.text)
+			for _, kind := range []error{ErrUnsupported, ErrUsageLimit} {
+				if errors.Is(err, kind) != (kind == tc.want) {
+					t.Errorf("%v: Is(%v) = %v", err, kind, !(kind == tc.want))
+				}
+			}
+		})
+	}
+}

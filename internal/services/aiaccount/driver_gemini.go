@@ -46,6 +46,10 @@ type geminiSession struct{ s *gw.Session }
 // Jawaban Gemini tanpa gambar/video yang berarti limitnya habis.
 var reLimit = regexp.MustCompile(`(?i)limit|quota|try again (later|in|after)|reached|batas|kuota|coba lagi (nanti|dalam)`)
 
+// Jawaban Gemini saat akun ini sedang tidak diberi alat gambar, padahal limitnya
+// belum tentu habis: akun lain bisa saja punya.
+var reNoImageTool = regexp.MustCompile(`(?i)image generation (tool|feature|capability)?\s*(is|are)?\s*(not|n't|isn't) available|tool isn't available|unable to generate (that|this|the) image right now|(alat|fitur) pembuat(an)? gambar.{0,20}tidak tersedia`)
+
 // Jawaban Gemini yang berarti error sementara (bukan penolakan).
 var reGlitch = regexp.MustCompile(`(?i)encountered an error|something went wrong|terjadi (kesalahan|error)`)
 
@@ -126,16 +130,24 @@ func (g *geminiSession) ImageWith(ctx context.Context, prompt, _ string, inputs 
 		return nil, geminiErr(err)
 	}
 	if len(r.Images) == 0 {
-		if reLimit.MatchString(r.Text) {
-			return nil, classify(ErrUsageLimit, errors.New("limit gambar Gemini habis"))
-		}
-		return nil, fmt.Errorf("Gemini tidak membuat gambar: %s", clip(r.Text, 300))
+		return nil, noImageError(r.Text)
 	}
 	data, err := g.s.DownloadImage(ctx, r, r.Images[0])
 	if err != nil {
 		return nil, geminiErr(err)
 	}
 	return &clients.GeneratedImage{Data: data, MIME: http.DetectContentType(data)}, nil
+}
+
+// noImageError menerjemahkan jawaban teks Gemini atas permintaan gambar.
+func noImageError(text string) error {
+	switch {
+	case reNoImageTool.MatchString(text):
+		return classify(ErrUnsupported, errors.New("akun ini sedang tidak bisa membuat gambar di Gemini"))
+	case reLimit.MatchString(text):
+		return classify(ErrUsageLimit, fmt.Errorf("limit gambar Gemini habis: %s", clip(text, 200)))
+	}
+	return fmt.Errorf("Gemini tidak membuat gambar: %s", clip(text, 300))
 }
 
 func (g *geminiSession) Video(ctx context.Context, prompt string) ([]byte, error) {
