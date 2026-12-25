@@ -1,6 +1,7 @@
 package geminiweb
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -14,13 +15,38 @@ func TestReadStream(t *testing.T) {
 	const end = "25\n[[\"e\",4,null,null,131]]\n"
 
 	open := io.MultiReader(strings.NewReader(text+end), iotest.ErrReader(stuck))
-	if got, err := readStream(open); err != nil || string(got) != text+end {
+	if got, err := readStream(open, nil); err != nil || string(got) != text+end {
 		t.Errorf("jawaban lengkap di sambungan terbuka: %q, %v", got, err)
 	}
-	if got, err := readStream(io.MultiReader(strings.NewReader(text), iotest.ErrReader(stuck))); !errors.Is(err, stuck) || string(got) != text {
+	if got, err := readStream(io.MultiReader(strings.NewReader(text), iotest.ErrReader(stuck)), nil); !errors.Is(err, stuck) || string(got) != text {
 		t.Errorf("jawaban terpotong: %q, %v", got, err)
 	}
-	if got, err := readStream(iotest.OneByteReader(strings.NewReader(text))); err != nil || string(got) != text {
+	if got, err := readStream(iotest.OneByteReader(strings.NewReader(text)), nil); err != nil || string(got) != text {
 		t.Errorf("sambungan ditutup tanpa penutup: %q, %v", got, err)
+	}
+}
+
+func TestAnswered(t *testing.T) {
+	frame := func(text string, status int) string {
+		cand := make([]any, 9)
+		cand[0], cand[1], cand[8] = "rc_1", []any{text}, []any{status}
+		inner, _ := json.Marshal([]any{nil, []any{"c_1", "r_1"}, nil, nil, []any{cand}})
+		env, _ := json.Marshal([]any{[]any{"wrb.fr", nil, string(inner)}})
+		return "9\n" + string(env) + "\n"
+	}
+	partial, full := ")]}'\n\n"+frame("Ada 4", 1), frame("Ada 4 refund.", 2)
+	if answered([]byte(partial)) {
+		t.Error("jawaban yang masih ditulis dianggap lengkap")
+	}
+	if answered([]byte(partial + full[:len(full)/2])) {
+		t.Error("frame yang terpotong dianggap lengkap")
+	}
+	stream := io.MultiReader(strings.NewReader(partial), strings.NewReader(full), iotest.ErrReader(errors.New("sambungan masih terbuka")))
+	body, err := readStream(stream, answered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := parseReply(string(body)); err != nil || r.Text != "Ada 4 refund." {
+		t.Errorf("jawaban %+v, %v", r, err)
 	}
 }

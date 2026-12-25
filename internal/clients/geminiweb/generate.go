@@ -66,9 +66,21 @@ func (s *Session) Generate(ctx context.Context, prompt string) (*Reply, error) {
 	return s.GenerateWith(ctx, prompt, nil)
 }
 
+// GenerateText seperti Generate untuk jawaban teks: selesai begitu Gemini
+// menandai teksnya lengkap. Gemini kadang tidak pernah menutup sambungannya,
+// sehingga jawaban yang sudah lengkap ikut tertahan sampai batas waktu.
+func (s *Session) GenerateText(ctx context.Context, prompt string) (*Reply, error) {
+	return s.start(ctx, prompt, nil, answered)
+}
+
 // GenerateWith seperti Generate, dengan lampiran file (mis. foto produk yang
 // harus dipakai apa adanya di gambar yang dibuat).
 func (s *Session) GenerateWith(ctx context.Context, prompt string, files []File) (*Reply, error) {
+	return s.start(ctx, prompt, files, nil)
+}
+
+// start mengirim prompt; done (boleh nil) memutuskan kapan respons sudah cukup.
+func (s *Session) start(ctx context.Context, prompt string, files []File, done func(body []byte) bool) (*Reply, error) {
 	if !s.Ready() {
 		if err := s.Init(ctx); err != nil {
 			return nil, err
@@ -78,7 +90,7 @@ func (s *Session) GenerateWith(ctx context.Context, prompt string, files []File)
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.generate(ctx, prompt, attached)
+	r, err := s.generate(ctx, prompt, attached, done)
 	if !errors.Is(err, ErrAuth) {
 		return r, err
 	}
@@ -87,10 +99,10 @@ func (s *Session) GenerateWith(ctx context.Context, prompt string, files []File)
 	if err := s.Init(ctx); err != nil {
 		return nil, err
 	}
-	return s.generate(ctx, prompt, attached)
+	return s.generate(ctx, prompt, attached, done)
 }
 
-func (s *Session) generate(ctx context.Context, prompt string, attached []any) (*Reply, error) {
+func (s *Session) generate(ctx context.Context, prompt string, attached []any, done func([]byte) bool) (*Reply, error) {
 	q, token := s.rpcParams()
 	s.mu.Lock()
 	lang := s.lang
@@ -147,7 +159,7 @@ func (s *Session) generate(ctx context.Context, prompt string, attached []any) (
 		}
 		return nil, err
 	}
-	body, err := readStream(io.LimitReader(resp.Body, maxReplyBytes))
+	body, err := readStream(io.LimitReader(resp.Body, maxReplyBytes), done)
 	if err != nil {
 		return nil, fmt.Errorf("baca jawaban Gemini (%d byte diterima): %w", len(body), err)
 	}
@@ -158,16 +170,28 @@ func (s *Session) generate(ctx context.Context, prompt string, attached []any) (
 // kutipnya selalu di-escape, jadi tidak tertukar.
 var reStreamEnd = regexp.MustCompile(`\["e",\d+,[^\[\]"]*\]\]\s*$`)
 
-// readStream membaca respons sampai envelope penutup atau sampai sambungannya
-// ditutup, supaya sambungan yang dibiarkan terbuka tidak menahan jawaban yang
-// sudah lengkap.
-func readStream(r io.Reader) ([]byte, error) {
+// answered melaporkan apakah teks kandidat terakhir sudah lengkap (status 2).
+func answered(body []byte) bool {
+	envs := frames(string(body))
+	for i := len(envs) - 1; i >= 0; i-- {
+		if c := at(innerJSON(str(envs[i], 2)), 4, 0); c != nil {
+			status, _ := at(c, 8, 0).(float64)
+			return status == 2 && str(c, 1, 0) != ""
+		}
+	}
+	return false
+}
+
+// readStream membaca respons sampai envelope penutup, sampai done (boleh nil)
+// menyatakan cukup, atau sampai sambungannya ditutup.
+func readStream(r io.Reader, done func([]byte) bool) ([]byte, error) {
 	var body []byte
 	chunk := make([]byte, 32<<10)
 	for {
 		n, err := r.Read(chunk)
 		body = append(body, chunk[:n]...)
-		if errors.Is(err, io.EOF) || reStreamEnd.Match(body[max(0, len(body)-200):]) {
+		if errors.Is(err, io.EOF) || reStreamEnd.Match(body[max(0, len(body)-200):]) ||
+			n > 0 && done != nil && done(body) {
 			return body, nil
 		}
 		if err != nil {
@@ -281,11 +305,12 @@ func replyError(code int) error {
 	case codeIPBlocked:
 		return ErrBlocked
 	case codeTemporary:
-		return fmt.Errorf("Gemini sedang error sementara (%d), coba lagi", code)
+		return fmt.Errorf("%w (%d)", ErrTemporary, code)
 	case codeModelMismatch, codeModelInvalid:
 		return fmt.Errorf("format request ditolak Gemini (%d): protokol mungkin berubah", code)
 	default:
-		return fmt.Errorf("Gemini menjawab kode error %d", code)
+		// kode lain di atas 1000 (mis. 1095) menurut Google "masalah tak terduga, coba lagi"
+		return fmt.Errorf("%w (%d)", ErrTemporary, code)
 	}
 }
 
