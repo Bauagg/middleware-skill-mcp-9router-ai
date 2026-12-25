@@ -50,3 +50,32 @@ func TestAnswered(t *testing.T) {
 		t.Errorf("jawaban %+v, %v", r, err)
 	}
 }
+
+func TestPictured(t *testing.T) {
+	frame := func(status int, withImage bool) string {
+		cand := make([]any, 13)
+		cand[0], cand[1], cand[8] = "rc_1", []any{"Ini gambarnya."}, []any{status}
+		if withImage {
+			rich := make([]any, 8)
+			rich[7] = []any{[]any{[]any{[]any{nil, nil, nil, []any{nil, nil, "poster", "https://lh3.googleusercontent.com/a"}}, []any{"img_1"}}}}
+			cand[12] = rich
+		}
+		inner, _ := json.Marshal([]any{nil, []any{"c_1", "r_1"}, nil, nil, []any{cand}})
+		env, _ := json.Marshal([]any{[]any{"wrb.fr", nil, string(inner)}})
+		return "9\n" + string(env) + "\n"
+	}
+	if pictured([]byte(frame(1, true))) {
+		t.Error("gambar yang belum final dianggap selesai")
+	}
+	if pictured([]byte(frame(2, false))) {
+		t.Error("jawaban tanpa gambar dianggap selesai")
+	}
+	stream := io.MultiReader(strings.NewReader(frame(1, false)), strings.NewReader(frame(2, true)), iotest.ErrReader(errors.New("sambungan masih terbuka")))
+	body, err := readStream(stream, pictured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := parseReply(string(body)); err != nil || len(r.Images) != 1 {
+		t.Errorf("jawaban %+v, %v", r, err)
+	}
+}

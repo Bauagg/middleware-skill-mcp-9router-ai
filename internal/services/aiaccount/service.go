@@ -558,6 +558,9 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 			return c, nil
 		}
 		if ctx.Err() != nil {
+			// err memuat langkah yang macet, yang hilang dari jawaban ke pemanggil
+			logger.Warn("waktu habis di akun AI", zap.String("provider", c.p.Name), zap.String("account", c.acc.Name),
+				zap.String("kind", kind), zap.Error(err))
 			return nil, ctx.Err()
 		}
 		switch {
