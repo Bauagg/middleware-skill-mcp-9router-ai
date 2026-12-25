@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -47,7 +48,14 @@ var (
 // Edit membuat satu gambar baru dari prompt dan gambar bahan lewat
 // POST /chat/completions 9Router (model gambar yang menerima gambar, mis.
 // Gemini). 9Router tidak punya /images/edits.
-func (c *ImageClient) Edit(ctx context.Context, model, prompt string, inputs []InputImage) (*GeneratedImage, error) {
+//
+// Chat tidak mengenal ukuran dan model Gemini meniru rasio gambar terakhir yang
+// dilampirkan, jadi size ("1080x1920") dikirim sebagai kanvas kosong.
+func (c *ImageClient) Edit(ctx context.Context, model, prompt, size string, inputs []InputImage) (*GeneratedImage, error) {
+	if canvas, ok := blankCanvas(size); ok {
+		prompt += canvasNote
+		inputs = append(slices.Clone(inputs), canvas)
+	}
 	parts := []map[string]any{{"type": "text", "text": prompt}}
 	for _, in := range inputs {
 		parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": in.DataURI()}})
@@ -165,10 +173,10 @@ func clipText(s string, n int) string {
 }
 
 // GenerateWith membuat gambar: dengan gambar bahan lewat Edit, tanpa bahan
-// lewat Generate. size hanya dipakai Generate (chat tidak mengenal ukuran).
+// lewat Generate.
 func (c *ImageClient) GenerateWith(ctx context.Context, model, prompt, size string, inputs []InputImage) (*GeneratedImage, error) {
 	if len(inputs) > 0 {
-		return c.Edit(ctx, model, prompt, inputs)
+		return c.Edit(ctx, model, prompt, size, inputs)
 	}
 	return c.Generate(ctx, model, prompt, size)
 }

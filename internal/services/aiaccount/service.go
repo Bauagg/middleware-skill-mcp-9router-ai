@@ -626,7 +626,7 @@ type ImageSource struct {
 
 type imageGenerator interface {
 	Generate(ctx context.Context, model, prompt, size string) (*clients.GeneratedImage, error)
-	Edit(ctx context.Context, model, prompt string, inputs []clients.InputImage) (*clients.GeneratedImage, error)
+	Edit(ctx context.Context, model, prompt, size string, inputs []clients.InputImage) (*clients.GeneratedImage, error)
 	ImageModels(ctx context.Context) ([]string, error)
 }
 
@@ -674,7 +674,7 @@ func (g *ImageSource) GenerateWith(ctx context.Context, model, prompt, size stri
 		return nil, fmt.Errorf("model gambar %s tidak dikenal", model)
 	}
 	if len(inputs) > 0 {
-		return g.next.Edit(ctx, model, prompt, inputs)
+		return g.next.Edit(ctx, model, prompt, size, inputs)
 	}
 	return g.next.Generate(ctx, model, prompt, size)
 }

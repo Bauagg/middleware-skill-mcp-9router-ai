@@ -53,6 +53,10 @@ Model gambar **tidak ditulis di `.env`**. Setiap user bisa punya provider gambar
 - Bila semua model gagal atau sedang dilewati, model chat memberi tahu user bahwa layanan gambar sedang tidak tersedia.
 - Model yang berhasil dicatat di kolom `model` pada `t_generated_images`.
 
+Dengan gambar bahan (`POST /v1/images/edits`), model Gemini di 9Router meniru rasio gambar terakhir. Karena itu `size` (mis. `1080x1920`) dikirim sebagai kanvas kosong di urutan terakhir.
+
+Akun Gemini yang limitnya habis atau sedang tidak diberi alat gambar dilewati, lalu akun Gemini berikutnya dicoba sebelum memakai 9Router.
+
 Menambah atau mengganti model gambar cukup lewat dashboard 9Router akun user, tanpa restart middleware (paling lama 10 menit sampai terbaca).
 
 ## Kapan tool ditawarkan
