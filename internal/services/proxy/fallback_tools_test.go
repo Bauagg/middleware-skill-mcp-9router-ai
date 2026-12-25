@@ -97,6 +97,30 @@ func TestFallbackRunsTools(t *testing.T) {
 	}
 }
 
+// Daftar data ikut di pesan pertama, dan kegagalannya tidak menghentikan chat.
+func TestFallbackCatalog(t *testing.T) {
+	const name = "luma__data_model"
+	tools := &recordingTools{}
+	s := NewService(Deps{Tools: tools})
+	p := &Prepared{ToolNames: []string{"luma__data_query", name}}
+	if got := s.fallbackCatalog(context.Background(), p); !strings.Contains(got, `"karyawans.count":"7"`) || len(tools.calls) != 1 || tools.calls[0] != name+" {}" {
+		t.Fatalf("daftar data %q, tool dipanggil %v", got, tools.calls)
+	}
+	if got := s.fallbackCatalog(context.Background(), &Prepared{ToolNames: []string{"luma__data_query"}}); got != "" || len(tools.calls) != 1 {
+		t.Fatalf("tanpa data_model seharusnya kosong: %q, %v", got, tools.calls)
+	}
+	s = NewService(Deps{Tools: &failingTools{}})
+	if got := s.fallbackCatalog(context.Background(), &Prepared{ToolNames: []string{name}}); got != "" {
+		t.Fatalf("daftar data yang gagal seharusnya kosong: %q", got)
+	}
+}
+
+type failingTools struct{ recordingTools }
+
+func (*failingTools) Call(context.Context, string, string) llmtool.Result {
+	return llmtool.Result{Text: "mati", IsError: true}
+}
+
 func lastMessage(seen [][]clients.ChatMessage) clients.ChatMessage {
 	for _, messages := range seen {
 		if m := messages[len(messages)-1]; strings.HasPrefix(m.Content, toolResultPrefix) {
