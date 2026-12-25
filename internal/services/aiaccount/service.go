@@ -48,12 +48,18 @@ const (
 	musicCooldown = 12 * time.Hour
 	// jeda akun yang sedang dibatasi provider
 	blockedCooldown = 15 * time.Minute
+	// jeda akun yang macet, bila ada akun lain
+	slowCooldown = 2 * time.Minute
 	// batas waktu satu jawaban chat, satu gambar (generate + unduh), dan satu
 	// video (Veo bisa diam beberapa menit)
 	chatTimeout  = 3 * time.Minute
 	imageTimeout = 3 * time.Minute
 	videoTimeout = 10 * time.Minute
 	musicTimeout = 5 * time.Minute
+	// batas satu akun menjawab chat sebelum akun berikutnya dicoba: Gemini
+	// biasanya menjawab dalam 10 sampai 50 detik, tetapi kadang sambungannya
+	// terbuka terus tanpa jawaban
+	chatAttemptTimeout = 80 * time.Second
 	// batas waktu cek akun dan perbarui sesi
 	checkTimeout = 30 * time.Second
 )
@@ -498,7 +504,7 @@ var errNoAccount = errors.New("tidak ada akun AI yang bisa dipakai (belum ditamb
 
 // run menjalankan fn dengan akun yang tersedia, mulai dari prioritas
 // tertinggi. Akun lain hanya dicoba bila masalahnya milik akun itu (limit
-// habis, sesi tidak berlaku, dibatasi provider, fitur tidak didukung);
+// habis, sesi tidak berlaku, dibatasi provider, macet, fitur tidak didukung);
 // kesalahan lain (mis. prompt ditolak) akan sama di akun lain, jadi tidak
 // diulang.
 func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) (*candidate, error) {
@@ -517,7 +523,7 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 			err = fn(sess)
 			s.persistSecret(c.acc.ID, sess)
 		}
-		if !errors.Is(err, ErrUnsupported) {
+		if !errors.Is(err, ErrUnsupported) && !errors.Is(err, ErrSlow) {
 			s.record(c.acc, err, false)
 		}
 		if err == nil {
@@ -533,6 +539,11 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 		case errors.Is(err, ErrBlocked):
 			s.cool(c.acc, kind, blockedCooldown)
 		case errors.Is(err, ErrAuth), errors.Is(err, ErrUnsupported):
+		case errors.Is(err, ErrSlow):
+			// putaran berikutnya di percakapan yang sama langsung memakai akun lain
+			if len(cands) > 1 {
+				s.cool(c.acc, kind, slowCooldown)
+			}
 		default:
 			return nil, err
 		}
@@ -541,6 +552,18 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 		reasons = append(reasons, c.p.Name+"/"+c.acc.Name+": "+err.Error())
 	}
 	return nil, errors.New(strings.Join(reasons, "; "))
+}
+
+// attempt membatasi waktu satu percobaan. Yang melewati limit menjadi ErrSlow;
+// habisnya waktu ctx sendiri (seluruh permintaan) diteruskan apa adanya.
+func attempt(ctx context.Context, limit time.Duration, fn func(context.Context) error) error {
+	tryCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := fn(tryCtx)
+	if err != nil && ctx.Err() == nil && errors.Is(tryCtx.Err(), context.DeadlineExceeded) {
+		return classify(ErrSlow, err)
+	}
+	return err
 }
 
 func (s *Service) addUsage(id, column string) {
@@ -574,9 +597,10 @@ func (s *Service) Chat(ctx context.Context, messages []clients.ChatMessage) (tex
 	ctx, cancel := context.WithTimeout(ctx, chatTimeout)
 	defer cancel()
 	c, err := s.run(ctx, kindText, func(sess Session) error {
-		var err error
-		text, err = sess.Chat(ctx, messages)
-		return err
+		return attempt(ctx, chatAttemptTimeout, func(ctx context.Context) (err error) {
+			text, err = sess.Chat(ctx, messages)
+			return err
+		})
 	})
 	if err != nil {
 		return "", "", err

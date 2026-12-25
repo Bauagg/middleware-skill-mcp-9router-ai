@@ -17,6 +17,8 @@ var (
 	ErrUsageLimit = errors.New("limit akun habis")
 	// ErrBlocked: provider membatasi server ini sementara.
 	ErrBlocked = errors.New("provider membatasi server ini sementara")
+	// ErrSlow: akun ini tidak menjawab sampai batas waktu satu percobaan.
+	ErrSlow = errors.New("akun ini terlalu lama menjawab")
 	// ErrUnsupported: driver tidak mendukung fitur ini.
 	ErrUnsupported = errors.New("provider ini tidak mendukung fitur ini")
 )
