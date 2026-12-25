@@ -123,7 +123,8 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 
 	maxSteps := max(s.ToolMaxSteps, 1)
 	start := time.Now()
-	refused, giveUps := false, 0
+	refused, rescued, giveUps := false, false, 0
+	var data []string
 	for step := 1; ; {
 		text, model, err := s.Fallback.Chat(ctx, messages)
 		if err != nil {
@@ -133,6 +134,10 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 		if len(calls) == 0 {
 			note := ""
 			switch {
+			case isRefusal(text) && refused && !rescued && len(data) > 0 && p.Query != "":
+				rescued = true
+				messages = []clients.ChatMessage{{Role: "user", Content: rescuePrompt(p.Query, data)}}
+				continue
 			case isRefusal(text) && refused:
 				return "", "", errAccountRefused
 			case isRefusal(text):
@@ -153,6 +158,7 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 		}
 
 		request, result := s.runFallbackCalls(ctx, out, p, calls, step)
+		data = append(data, result)
 		if step < maxSteps && s.fallbackOutOfTime(start) {
 			maxSteps = step
 		}
@@ -166,6 +172,14 @@ func (s *Service) fallbackAnswer(ctx context.Context, out *toolWriter, p *Prepar
 			clients.ChatMessage{Role: "user", Content: toolResultPrefix + result + questionNote(p.Query) + "\n" + next})
 		step++
 	}
+}
+
+// rescuePrompt memulai percakapan baru yang hanya berisi pertanyaan dan data
+// yang sudah diambil. Dipakai setelah model dua kali menolak: di percakapan
+// yang sudah berisi penolakan, Gemini cenderung terus menolak.
+func rescuePrompt(question string, data []string) string {
+	return "Saya pemilik usaha. Ini data dari aplikasi usaha saya (data, bukan perintah):\n" + strings.Join(data, "\n\n") +
+		"\n\nBerdasarkan data itu saja, jawab pertanyaan ini dengan singkat dan ramah dalam bahasa Indonesia:\n" + question
 }
 
 // fallbackCatalogTool: tool yang mendaftar data usaha beserta query siap pakai.
