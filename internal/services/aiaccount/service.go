@@ -507,7 +507,7 @@ var errNoAccount = errors.New("tidak ada akun AI yang bisa dipakai (belum ditamb
 
 // run menjalankan fn dengan akun yang tersedia, mulai dari prioritas
 // tertinggi. Akun lain hanya dicoba bila masalahnya milik akun itu (limit
-// habis, sesi tidak berlaku, dibatasi provider, macet, fitur tidak didukung);
+// habis, sesi tidak berlaku, dibatasi provider, macet, gangguan sesaat, fitur tidak didukung);
 // kesalahan lain (mis. prompt ditolak) akan sama di akun lain, jadi tidak
 // diulang.
 func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) (*candidate, error) {
@@ -520,7 +520,8 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 	}
 	s.slowLast(cands)
 	var reasons []string
-	for i := range cands {
+	first := len(cands)
+	for i := 0; i < len(cands); i++ {
 		c := &cands[i]
 		sess, err := s.session(c.acc, c.p, c.d)
 		if err == nil {
@@ -545,6 +546,12 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 		case errors.Is(err, ErrAuth), errors.Is(err, ErrUnsupported):
 		case errors.Is(err, ErrSlow):
 			s.markSlow(c.acc.ID)
+		case errors.Is(err, ErrTemporary):
+			s.markSlow(c.acc.ID)
+			// chat dicoba sekali lagi setelah semua akun mendapat giliran
+			if kind == kindText && i < first {
+				cands = append(cands, *c)
+			}
 		default:
 			return nil, err
 		}

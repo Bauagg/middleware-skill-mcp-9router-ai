@@ -49,6 +49,8 @@ var (
 	ErrUsageLimit = errors.New("limit akun Gemini habis")
 	// ErrBlocked: Google membatasi IP ini sementara (traffic tidak wajar).
 	ErrBlocked = errors.New("Google membatasi IP ini sementara (traffic tidak wajar)")
+	// ErrTemporary: gangguan sesaat di Gemini, permintaan yang sama layak dicoba lagi.
+	ErrTemporary = errors.New("Gemini sedang gangguan sementara, coba lagi")
 )
 
 // Session adalah satu akun Google yang sudah login. Aman dipakai bersamaan.

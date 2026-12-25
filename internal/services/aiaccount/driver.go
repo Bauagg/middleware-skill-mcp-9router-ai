@@ -19,6 +19,8 @@ var (
 	ErrBlocked = errors.New("provider membatasi server ini sementara")
 	// ErrSlow: akun ini tidak menjawab sampai batas waktu satu percobaan.
 	ErrSlow = errors.New("akun ini terlalu lama menjawab")
+	// ErrTemporary: provider sedang gangguan sesaat; permintaan yang sama layak dicoba lagi.
+	ErrTemporary = errors.New("provider sedang gangguan sementara")
 	// ErrUnsupported: driver tidak mendukung fitur ini.
 	ErrUnsupported = errors.New("provider ini tidak mendukung fitur ini")
 )

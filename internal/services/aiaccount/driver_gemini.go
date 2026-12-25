@@ -71,7 +71,7 @@ func (g *geminiSession) Secret() (map[string]string, bool) { return g.s.Cookies(
 // mengenal pesan system dan riwayat dari luar, jadi keduanya ditulis sebagai teks.
 func (g *geminiSession) Chat(ctx context.Context, messages []clients.ChatMessage) (string, error) {
 	return chatPlain(messages, func(m []clients.ChatMessage) (string, error) {
-		r, err := g.s.Generate(ctx, transcript(m, maxPromptRunes))
+		r, err := g.s.GenerateText(ctx, transcript(m, maxPromptRunes))
 		if err != nil {
 			return "", geminiErr(err)
 		}
@@ -283,6 +283,8 @@ func geminiErr(err error) error {
 		return classify(ErrUsageLimit, err)
 	case errors.Is(err, gw.ErrBlocked):
 		return classify(ErrBlocked, err)
+	case errors.Is(err, gw.ErrTemporary):
+		return classify(ErrTemporary, err)
 	}
 	return err
 }
