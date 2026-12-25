@@ -122,6 +122,11 @@ func (c *ImageClient) Generate(ctx context.Context, model, prompt, size string) 
 	}
 	hr.Header.Set("Authorization", "Bearer "+key)
 
+	return c.sendImages(ctx, hr)
+}
+
+// sendImages mengirim request ke /images/* berformat OpenAI dan membaca satu gambar dari jawabannya.
+func (c *ImageClient) sendImages(ctx context.Context, hr *http.Request) (*GeneratedImage, error) {
 	resp, err := c.http.Do(hr)
 	if err != nil {
 		return nil, fmt.Errorf("layanan gambar tidak dapat dihubungi: %w", err)

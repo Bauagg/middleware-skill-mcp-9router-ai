@@ -52,3 +52,12 @@ func TestSlowLast(t *testing.T) {
 		t.Errorf("sesudah masa macet lewat, dapat %s", got)
 	}
 }
+
+func TestOtherProvidersFirst(t *testing.T) {
+	gemini, claude := &Provider{ID: "gemini"}, &Provider{ID: "claude"}
+	rest := []candidate{{acc: &Account{ID: "g2"}, p: gemini}, {acc: &Account{ID: "g3"}, p: gemini}, {acc: &Account{ID: "c1"}, p: claude}}
+	otherProvidersFirst(rest, "gemini")
+	if got := rest[0].acc.ID + rest[1].acc.ID + rest[2].acc.ID; got != "c1g2g3" {
+		t.Errorf("urutan %s, seharusnya provider lain dulu", got)
+	}
+}
