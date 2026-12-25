@@ -38,7 +38,8 @@ func (s *Service) Seed(ctx context.Context) error {
 		if !info.Builtin || have[k] {
 			continue
 		}
-		p := &Provider{Driver: k, Name: info.Name, Enabled: true, Priority: next}
+		p := &Provider{Driver: k, Name: info.Name, Enabled: true, Priority: next,
+			BaseURL: info.DefaultBaseURL, ChatModel: info.DefaultChatModel, ImageModel: info.DefaultImageModel}
 		if err := s.repo.CreateProvider(ctx, p); err != nil {
 			return err
 		}

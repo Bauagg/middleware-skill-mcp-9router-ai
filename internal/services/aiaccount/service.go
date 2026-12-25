@@ -98,7 +98,10 @@ func NewService(repo *Repository, box *secretbox.Box, baseURL string, images *cl
 		sessions: map[string]cached{}, videoSpec: videoToolSpec()}
 	s.register(geminiDriver{})
 	s.register(chatgptDriver{})
-	s.register(openaiDriver{images: images, http: &http.Client{}})
+	openai := openaiDriver{images: images, http: &http.Client{}}
+	s.register(chatgptAPIDriver{openai})
+	s.register(claudeDriver{})
+	s.register(openai)
 	return s
 }
 
@@ -155,6 +158,20 @@ func secretFrom(info DriverInfo, rawCookies, apiKey string) (map[string]string, 
 	return c, nil
 }
 
+// verifyKey menolak API key yang salah sebelum disimpan. Gangguan lain (jaringan, provider) tidak menahan
+// penyimpanan; hasilnya terlihat di status akun lewat CheckAccount.
+func verifyKey(ctx context.Context, p *Provider, d Driver, secret map[string]string) error {
+	if p.Info.Auth != AuthAPIKey {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	if err := d.Open(p, secret).Check(ctx); errors.Is(err, ErrAuth) {
+		return apperror.NewBadRequest("API key ditolak " + p.Name + ": pastikan key disalin lengkap dan masih aktif")
+	}
+	return nil
+}
+
 func cookieCount(info DriverInfo, secret map[string]string) int {
 	if info.Auth == AuthAPIKey {
 		return 0
@@ -171,7 +188,7 @@ func (s *Service) CreateAccount(ctx context.Context, in CreateAccountInput) (*Ac
 	if owner == "" {
 		return nil, apperror.NewUnauthorized("identitas user tidak ada")
 	}
-	p, _, err := s.provider(ctx, in.ProviderID)
+	p, d, err := s.provider(ctx, in.ProviderID)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +197,9 @@ func (s *Service) CreateAccount(ctx context.Context, in CreateAccountInput) (*Ac
 	}
 	secret, err := secretFrom(p.Info, in.Cookies, in.APIKey)
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyKey(ctx, p, d, secret); err != nil {
 		return nil, err
 	}
 	sealed, err := s.seal(secret)
@@ -221,12 +241,15 @@ func (s *Service) UpdateAccount(ctx context.Context, id string, in UpdateAccount
 	}
 	newSecret := (in.Cookies != nil && strings.TrimSpace(*in.Cookies) != "") || (in.APIKey != nil && strings.TrimSpace(*in.APIKey) != "")
 	if newSecret {
-		p, _, err := s.provider(ctx, acc.ProviderID)
+		p, d, err := s.provider(ctx, acc.ProviderID)
 		if err != nil {
 			return nil, err
 		}
 		secret, err := secretFrom(p.Info, deref(in.Cookies), deref(in.APIKey))
 		if err != nil {
+			return nil, err
+		}
+		if err := verifyKey(ctx, p, d, secret); err != nil {
 			return nil, err
 		}
 		sealed, err := s.seal(secret)
@@ -546,8 +569,10 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 		case errors.Is(err, ErrAuth), errors.Is(err, ErrUnsupported):
 		case errors.Is(err, ErrSlow):
 			s.markSlow(c.acc.ID)
+			otherProvidersFirst(cands[i+1:], c.p.ID)
 		case errors.Is(err, ErrTemporary):
 			s.markSlow(c.acc.ID)
+			otherProvidersFirst(cands[i+1:], c.p.ID)
 			// chat dicoba sekali lagi setelah semua akun mendapat giliran
 			if kind == kindText && i < first {
 				cands = append(cands, *c)
@@ -560,6 +585,18 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 		reasons = append(reasons, c.p.Name+"/"+c.acc.Name+": "+err.Error())
 	}
 	return nil, errors.New(strings.Join(reasons, "; "))
+}
+
+// otherProvidersFirst mendahulukan akun provider lain: akun lain dari provider
+// yang baru macet biasanya ikut macet, sedangkan waktu user terbatas.
+func otherProvidersFirst(rest []candidate, providerID string) {
+	same := func(c candidate) int {
+		if c.p.ID == providerID {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(rest, func(a, b candidate) int { return same(a) - same(b) })
 }
 
 // markSlow mencatat akun yang baru saja macet.
@@ -893,7 +930,8 @@ func (s *Service) refreshAll(ctx context.Context) {
 	for i := range accs {
 		acc := &accs[i]
 		p, ok := byID[acc.ProviderID]
-		if !ok {
+		// API key tidak punya sesi yang perlu dijaga, dan Refresh-nya tidak membuktikan key masih berlaku
+		if !ok || p.Info.Auth == AuthAPIKey {
 			continue
 		}
 		// akun yang ditandai perlu login dicoba lagi dengan sesi baru: penolakan
