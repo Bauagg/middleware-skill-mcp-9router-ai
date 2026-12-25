@@ -53,6 +53,7 @@ func TestFallbackRunsTools(t *testing.T) {
 		{"menyerah lalu melanjutkan", []string{"Datanya belum sempat ditarik, silakan kirim ulang pertanyaannya.", ask, "Karyawanmu 7 orang."}, 200, 1, "Karyawanmu 7 orang."},
 		{"menyerah terus", []string{"Saya tidak punya akses ke data itu."}, 200, 0, "tidak punya akses"},
 		{"menolak terus", []string{ask, "Saya tidak diprogram untuk melakukan hal itu."}, 503, 1, "menolak menjawab"},
+		{"menolak dua kali padahal datanya ada", []string{ask, "Saya tidak diprogram untuk itu.", "Saya tidak diprogram untuk itu.", "Karyawanmu 7 orang."}, 200, 1, "Karyawanmu 7 orang."},
 		{"meminta tool terus", []string{ask}, 503, 2, "tanpa menjawab"},
 	}
 	for _, tc := range cases {
