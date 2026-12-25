@@ -97,6 +97,24 @@ func TestFallbackRunsTools(t *testing.T) {
 	}
 }
 
+func TestGaveUp(t *testing.T) {
+	cases := map[string]bool{
+		"Saat ini saya belum bisa mengambil data refund karena batas pemanggilan data untuk permintaan ini sudah habis.": true,
+		"Silakan coba tanyakan lagi dalam pesan baru.":                                                                   true,
+		"Batas pencarian data sudah tercapai. Silakan tanyakan kembali.":                                                 true,
+		"Maaf, saya tidak punya akses ke tool data Luma.":                                                                true,
+		"Omzet Desember Rp6.373.580 dari 110 transaksi lunas.":                                                           false,
+		"Ada 4 refund senilai Rp387.400. Cek alasannya supaya tidak terjadi lagi.":                                       false,
+		"Stok Mie Telur tinggal 28,6%. Sebaiknya beli lagi minggu ini.":                                                  false,
+		"Omzet turun 5%. " + strings.Repeat("Rincian per produk ada di tabel. ", 30) + "Modal belum bisa dihitung.":      false,
+	}
+	for text, want := range cases {
+		if got := gaveUp(text); got != want {
+			t.Errorf("gaveUp(%q) = %v", text, got)
+		}
+	}
+}
+
 // Daftar data ikut di pesan pertama, dan kegagalannya tidak menghentikan chat.
 func TestFallbackCatalog(t *testing.T) {
 	const name = "luma__data_model"
