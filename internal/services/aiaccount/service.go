@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,8 +49,9 @@ const (
 	musicCooldown = 12 * time.Hour
 	// jeda akun yang sedang dibatasi provider
 	blockedCooldown = 15 * time.Minute
-	// jeda akun yang macet, bila ada akun lain
-	slowCooldown = 2 * time.Minute
+	// lama akun yang macet dicoba paling akhir. Tidak dijeda: Gemini kadang
+	// macet di semua akun sekaligus, dan menjeda semuanya membuat chat gagal
+	slowPenalty = 5 * time.Minute
 	// batas waktu satu jawaban chat, satu gambar (generate + unduh), dan satu
 	// video (Veo bisa diam beberapa menit)
 	chatTimeout  = 3 * time.Minute
@@ -73,6 +75,7 @@ type Service struct {
 	drivers map[string]Driver
 	order   []string // urutan driver di form
 
+	slow     sync.Map // id akun -> sampai kapan dianggap macet
 	mu       sync.Mutex
 	sessions map[string]cached // id akun -> sesi aktif
 
@@ -515,6 +518,7 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 	if len(cands) == 0 {
 		return nil, errNoAccount
 	}
+	s.slowLast(cands)
 	var reasons []string
 	for i := range cands {
 		c := &cands[i]
@@ -523,7 +527,7 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 			err = fn(sess)
 			s.persistSecret(c.acc.ID, sess)
 		}
-		if !errors.Is(err, ErrUnsupported) && !errors.Is(err, ErrSlow) {
+		if !errors.Is(err, ErrUnsupported) {
 			s.record(c.acc, err, false)
 		}
 		if err == nil {
@@ -540,10 +544,7 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 			s.cool(c.acc, kind, blockedCooldown)
 		case errors.Is(err, ErrAuth), errors.Is(err, ErrUnsupported):
 		case errors.Is(err, ErrSlow):
-			// putaran berikutnya di percakapan yang sama langsung memakai akun lain
-			if len(cands) > 1 {
-				s.cool(c.acc, kind, slowCooldown)
-			}
+			s.markSlow(c.acc.ID)
 		default:
 			return nil, err
 		}
@@ -552,6 +553,21 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 		reasons = append(reasons, c.p.Name+"/"+c.acc.Name+": "+err.Error())
 	}
 	return nil, errors.New(strings.Join(reasons, "; "))
+}
+
+// markSlow mencatat akun yang baru saja macet.
+func (s *Service) markSlow(id string) { s.slow.Store(id, time.Now().Add(slowPenalty)) }
+
+// slowLast memindahkan akun yang baru saja macet ke urutan akhir; prioritas
+// user tetap berlaku di antara sisanya.
+func (s *Service) slowLast(cands []candidate) {
+	isSlow := func(c candidate) int {
+		if until, ok := s.slow.Load(c.acc.ID); ok && time.Now().Before(until.(time.Time)) {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(cands, func(a, b candidate) int { return isSlow(a) - isSlow(b) })
 }
 
 // attempt membatasi waktu satu percobaan. Yang melewati limit menjadi ErrSlow;
