@@ -79,8 +79,11 @@ func (g *geminiSession) Chat(ctx context.Context, messages []clients.ChatMessage
 	})
 }
 
-// plainTextRule menahan komponen tampilan yang hanya dikenal gemini.google.com.
-const plainTextRule = "Jawab dengan teks dan markdown biasa (tabel boleh). Jangan memakai widget, simulasi interaktif, atau tag seperti <TemplateWidget> dan <Elicitation>."
+// plainTextRule menahan komponen tampilan yang hanya dikenal gemini.google.com,
+// dan data pribadi pemilik akun (Drive, Gmail): yang membaca jawaban ini bisa
+// orang lain di usaha yang sama.
+const plainTextRule = "Jawab dengan teks dan markdown biasa (tabel boleh). Jangan memakai widget, simulasi interaktif, atau tag seperti <TemplateWidget> dan <Elicitation>. " +
+	"Jangan memakai, mencari, atau menyebut isi Google Drive, Gmail, Kalender, atau riwayat pribadi pemilik akun ini. Pakai hanya isi percakapan ini dan tool yang disebut di dalamnya."
 
 const rewriteAsText = "Tulis ulang jawabanmu di atas sebagai teks dan tabel markdown biasa, dengan angka yang sama. Ganti isi widget-nya dengan tabel. Langsung jawabannya saja, tanpa menyebut penulisan ulang ini."
 
