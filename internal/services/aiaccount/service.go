@@ -62,9 +62,9 @@ const (
 	// biasanya menjawab dalam 10 sampai 50 detik, tetapi kadang sambungannya
 	// terbuka terus tanpa jawaban
 	chatAttemptTimeout = 80 * time.Second
-	// batas satu akun membuat gambar: akun yang diam selama ini jarang pulih,
-	// jadi sisa waktunya untuk akun berikutnya
-	imageAttemptTimeout = 5 * time.Minute
+	// batas satu akun membuat gambar: gambar biasanya jadi dalam satu sampai dua
+	// menit, dan akun yang diam jarang pulih. Tiga akun muat dalam imageTimeout
+	imageAttemptTimeout = 200 * time.Second
 	// batas waktu cek akun dan perbarui sesi
 	checkTimeout = 30 * time.Second
 )
