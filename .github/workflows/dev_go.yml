@@ -209,6 +209,12 @@ jobs:
           envs: IMAGE_TAG,GHCR_USER,GHCR_TOKEN,APP_DIR,COMPOSE_PROJECT_NAME,CONTAINER_PREFIX,APP_PORT,MCP_CONTAINER_PREFIX
           script: |
             set -e
+            # Semua aplikasi di VPS ini antre deploy lewat kunci yang sama dengan deploy.sh Luma: `docker image prune`
+            # milik deploy lain bisa menggagalkan pull yang sedang berjalan ("lease ... not found").
+            LOCK=/tmp/luma-deploy.lock
+            [ -e "$LOCK" ] || (umask 000; : > "$LOCK")
+            exec 9<"$LOCK"
+            flock -w 600 9 || { echo "Deploy lain masih berjalan lebih dari 10 menit"; exit 1; }
             cd "$APP_DIR"
             test -f .env.docker || { echo ".env.docker belum ada di $APP_DIR (salin dari .env.example lalu isi)"; exit 1; }
             # SEARXNG_SECRET dibaca compose saat membaca docker-compose.yml, jadi disalin dari .env.docker
@@ -225,7 +231,7 @@ jobs:
             docker compose pull
             docker compose up -d --no-build --remove-orphans
             docker logout ghcr.io
-            docker image prune -f
+            docker image prune -f || true # hanya bersih-bersih
             # Gagal deploy kalau middleware tidak menjawab /health (migrasi DB saat start bisa lama).
             for i in $(seq 1 60); do
               if curl -fsS "http://127.0.0.1:${APP_PORT}/health" >/dev/null 2>&1; then

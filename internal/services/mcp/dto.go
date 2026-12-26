@@ -19,10 +19,25 @@ type ServerConfig struct {
 	// keywords skill), mis. ["desain", "poster"] untuk Canva.
 	Keywords []string `json:"keywords,omitempty"`
 
+	// CoreTools adalah nama tool pokok server ini. Begitu pesan cocok dengan server
+	// ini (kata kunci atau skor), tool pokoknya selalu ikut dan didahulukan, supaya
+	// tidak tergeser batas MCP_MAX_TOOLS oleh tool lain yang deskripsinya lebih mirip pesan.
+	CoreTools []string `json:"core_tools,omitempty"`
+
+	// ResultMaxTokens adalah batas token satu hasil tool server ini, menggantikan
+	// MCP_TOOL_RESULT_MAX_TOKENS (0 = memakai batas umum itu).
+	ResultMaxTokens int `json:"result_max_tokens,omitempty"`
+
 	// Headers dikirim di setiap request ke server ini, untuk server yang
 	// memakai API key, bukan OAuth. Nilai boleh memakai ${NAMA_ENV} supaya
 	// rahasianya tetap di .env, mis. {"Authorization": "Bearer ${X_TOKEN}"}.
 	Headers map[string]string `json:"headers,omitempty"`
+
+	// ForwardHeaders adalah header request chat yang diteruskan apa adanya ke server
+	// ini di setiap panggilan tool, mis. ["X-Luma-Context"]: konteks yang ditandatangani
+	// aplikasi pemanggil (backend Luma) dan hanya bisa dibaca server tujuan. Tool server
+	// ini hanya ditawarkan ke model bila request chat membawa semua header itu.
+	ForwardHeaders []string `json:"forward_headers,omitempty"`
 }
 
 // IsEnabled melaporkan apakah server dipakai.

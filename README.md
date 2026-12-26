@@ -138,7 +138,7 @@ Deploy otomatis lewat GitHub Actions ([`docs/14-ci-cd.md`](docs/14-ci-cd.md)):
 | Workflow | Pemicu | Deploy ke |
 |---|---|---|
 | `.github/workflows/dev_go.yml` | push / merge ke `main` | folder dev di VPS, port `127.0.0.1:4100`, container `middleware-skill-ai-dev` |
-| `.github/workflows/prod_go.yml` | tag `vX.Y.Z` dari branch `production` | folder prod, port `127.0.0.1:4000`, container `middleware-skill-ai`, domain `middleware-ai.athenastudio.my.id` |
+| `.github/workflows/prod_go.yml` | tag `vX.Y.Z` dari branch `production` | folder prod, port `127.0.0.1:4000`, container `middleware-skill-ai`, domain `middleware-ai-be.athenastudio.my.id` |
 
 Setiap run: `gofmt` + `go vet` + `go build`, build 3 image ke GHCR (`middleware-skill-ai`, `-login-browser`, `-mcp-runner`), kirim `docker-compose.yml`/`mcp.json`/setting SearXNG ke VPS, `docker compose pull && up -d`, lalu cek `/health`. Rahasia aplikasi hanya di `.env.docker` di VPS.
 
@@ -472,7 +472,7 @@ Token login tersimpan per (user, server) di `m_mcp_credentials`. Link login dari
 **Kelola MCP lewat chat:** "mcp apa aja yang tersambung?", "konekan saya ke canva" (diberi link login), "tambahkan MCP notion, url-nya https://..." (URL dicek, langsung aktif: pribadi bila diminta user biasa, untuk semua user bila diminta admin), dan "hapus MCP notion". Tool bawaan: `list_connections`, `connect_service`, `add_mcp_server`, `remove_mcp_server`. Detail di [`docs/10-mcp.md`](docs/10-mcp.md).
 
 **3. Setelah itu berjalan sendiri di setiap chat:**
-- Tool dipilih **otomatis sesuai pesan** (BM25 pada nama server, `keywords`, nama dan deskripsi tool, dari dua pesan user terakhir). Maksimal `MCP_MAX_TOOLS` tool dengan skor ≥ `MCP_TOOL_MIN_SCORE`.
+- Tool dipilih **otomatis sesuai pesan** (BM25 pada nama server, `keywords`, nama dan deskripsi tool, dari dua pesan user terakhir). Maksimal `MCP_MAX_TOOLS` tool dengan skor ≥ `MCP_TOOL_MIN_SCORE`, atau yang `keywords` server-nya disebut di pesan.
 - Pesan yang tidak menyinggung tool apa pun ("halo") diteruskan biasa tanpa tool dan tanpa tambahan token.
 - Bila model meminta tool, middleware menjalankannya (bersamaan, batas `MCP_TOOL_TIMEOUT`), memberikan hasilnya ke model, dan mengulanginya sampai ada jawaban akhir (maks `MCP_MAX_STEPS` putaran).
 - **Semua tool diizinkan**, termasuk yang mengubah data. Pakai akun yang aman untuk diubah.

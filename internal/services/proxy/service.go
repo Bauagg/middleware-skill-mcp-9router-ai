@@ -142,6 +142,8 @@ type Memory interface {
 // tidak terjangkau); aiaccount.Service memenuhinya.
 type Fallback interface {
 	CanChat(ctx context.Context) bool
+	// HasAccount: ada akun yang terhubung, walau limitnya sedang habis
+	HasAccount(ctx context.Context) bool
 	Chat(ctx context.Context, messages []clients.ChatMessage) (text, model string, err error)
 }
 
@@ -157,7 +159,14 @@ type Deps struct {
 	Tools        Tools        // boleh nil (tidak ada tool: MCP dan pembuat gambar mati)
 	Fallback     Fallback     // boleh nil (tanpa cadangan saat 9Router gagal)
 	ToolMaxSteps int          // putaran panggil-tool maksimal per request
-	Budgets      modelbudget.Budgets
+	// ToolMaxTime: setelah selama ini, putaran berikutnya wajib menjawab dengan data
+	// yang sudah terkumpul, supaya jawaban selesai sebelum proxy atau aplikasi
+	// pemanggil memutus koneksi (0 = tanpa batas)
+	ToolMaxTime time.Duration
+	// ToolMaxTokens: batas token gabungan hasil semua tool per request. Setelah habis
+	// model wajib menjawab, supaya percakapan tidak melebihi kapasitas model (0 = tanpa batas)
+	ToolMaxTokens int
+	Budgets       modelbudget.Budgets
 }
 
 // Service berisi logika penyisipan skill, penerusan ke 9Router, dan pencatatan pemakaian.
@@ -185,8 +194,8 @@ func (s *Service) ForwardChat(w http.ResponseWriter, r *http.Request, p *Prepare
 		return s.Upstream.Forward(w, r)
 	}
 	ctx := r.Context()
-	res := s.Upstream.Forward(w, r.WithContext(clients.WithFallback(ctx, func(status int) bool {
-		return s.canFallback(ctx, status)
+	res := s.Upstream.Forward(w, r.WithContext(clients.WithFallback(ctx, func(status int, body []byte) bool {
+		return s.canFallback(ctx, status, body)
 	})))
 	if !res.Fallback {
 		return res
@@ -198,7 +207,7 @@ func (s *Service) ForwardChat(w http.ResponseWriter, r *http.Request, p *Prepare
 	_ = json.Unmarshal(p.Body, &body)
 	out := newToolWriter(w, p.Stream, p.Model)
 	defer out.stop()
-	text, model, err := s.fallbackChat(ctx, out, body.Messages, res.Status, res.UpstreamError)
+	text, model, err := s.fallbackChat(ctx, out, p, body.Messages, res.Status, res.UpstreamError)
 	if err != nil {
 		if ctx.Err() != nil {
 			return clients.Result{Aborted: true}
@@ -206,32 +215,63 @@ func (s *Service) ForwardChat(w http.ResponseWriter, r *http.Request, p *Prepare
 		out.fail(res.Status, err.Error(), "upstream_error")
 		return clients.Result{Status: res.Status}
 	}
+	markAccount(w)
 	out.text(text)
 	out.finish(model, text, "stop", nil, false)
 	return clients.Result{Status: http.StatusOK}
 }
 
-// canFallback melaporkan apakah kegagalan 9Router dengan status ini dijawab
-// akun AI user: masalah di sisi 9Router/provider-nya (key/kuota ditolak,
-// limit, error server, tidak terjangkau), bukan request yang salah (400).
-func (s *Service) canFallback(ctx context.Context, status int) bool {
+// canFallback melaporkan apakah kegagalan 9Router ini dijawab akun AI user:
+// masalah di sisi 9Router/provider-nya (key/kuota ditolak, limit, error
+// server, tidak terjangkau, model tidak tersedia), bukan request yang salah.
+// body adalah isi error 9Router (nil bila tidak ada respons).
+func (s *Service) canFallback(ctx context.Context, status int, body []byte) bool {
 	if s.Fallback == nil {
 		return false
 	}
 	switch {
 	case status == http.StatusUnauthorized, status == http.StatusPaymentRequired, status == http.StatusForbidden,
-		status == http.StatusTooManyRequests, status >= 500:
+		status == http.StatusTooManyRequests, status >= 500,
+		(status == http.StatusBadRequest || status == http.StatusNotFound) && upstreamProblem(body):
 		return s.Fallback.CanChat(ctx)
+	}
+	return false
+}
+
+// upstreamProblems adalah potongan pesan error (huruf kecil) yang berarti
+// provider di belakang 9Router yang bermasalah, bukan request-nya.
+var upstreamProblems = []string{
+	"server_error",
+	"upstream request failed",
+	"model is unavailable", "model unavailable", "model is not available", "model not available",
+	"model not found", "model_not_found",
+	"no active credentials",
+	"overloaded",
+	"rate limit", "rate_limit",
+	"usage limit", "usage_limit",
+	"quota",
+}
+
+// upstreamProblem mengenali masalah provider yang oleh 9Router dijawab dengan
+// status 400/404, mis. {"error":{"message":"[400]: ... Model is unavailable."}}.
+// Request yang memang salah (percakapan terlalu panjang, parameter keliru)
+// tidak dikenali, supaya errornya tetap terlihat oleh client.
+func upstreamProblem(body []byte) bool {
+	text := strings.ToLower(string(body))
+	for _, p := range upstreamProblems {
+		if strings.Contains(text, p) {
+			return true
+		}
 	}
 	return false
 }
 
 // fallbackChat menjawab percakapan dengan akun AI user setelah 9Router gagal.
 // Bila akun AI juga gagal, error-nya memuat kedua alasan.
-func (s *Service) fallbackChat(ctx context.Context, out *toolWriter, messages []json.RawMessage, status int, upstream string) (string, string, error) {
+func (s *Service) fallbackChat(ctx context.Context, out *toolWriter, p *Prepared, messages []json.RawMessage, status int, upstream string) (string, string, error) {
 	logger.Warn("9Router gagal, chat dijawab akun AI user", zap.Int("status", status), zap.String("error", clipText(upstream, 300)))
 	out.comment("9Router gagal; menjawab dengan akun AI")
-	text, model, err := s.Fallback.Chat(ctx, chatMessages(messages))
+	text, model, err := s.fallbackAnswer(ctx, out, p, chatMessages(messages))
 	if err != nil {
 		logger.Warn("akun AI juga gagal menjawab chat", zap.Error(err))
 		return "", "", fmt.Errorf("9Router gagal (%d): %s; akun AI juga gagal: %w", status, upstream, err)
@@ -240,8 +280,8 @@ func (s *Service) fallbackChat(ctx context.Context, out *toolWriter, messages []
 }
 
 // chatMessages mengubah pesan berformat OpenAI menjadi teks per peran.
-// Permintaan tool dari model ditulis sebagai teks, karena akun AI cadangan
-// tidak menjalankan tool.
+// Permintaan tool dan hasilnya ditulis sebagai teks, karena akun AI cadangan
+// tidak mengenal function calling (lihat fallback_tools.go).
 func chatMessages(raw []json.RawMessage) []clients.ChatMessage {
 	out := make([]clients.ChatMessage, 0, len(raw))
 	for _, r := range raw {
@@ -260,6 +300,13 @@ func chatMessages(raw []json.RawMessage) []clients.ChatMessage {
 				names[i] = c.Function.Name
 			}
 			text = "(memanggil tool: " + strings.Join(names, ", ") + ")"
+		}
+		if hasImage(m.Content) {
+			// tanpa keterangan ini model menjawab seolah user tidak mengirim gambar
+			text = strings.TrimSpace(text + "\n\n(User melampirkan gambar, tetapi gambarnya tidak bisa kamu lihat saat ini. Katakan terus terang bila jawabannya bergantung pada gambar itu.)")
+		}
+		if m.Role == "tool" {
+			m.Role, text = "user", toolResultPrefix+llmtool.CutResult(text, fallbackResultTokens)
 		}
 		if text != "" {
 			out = append(out, clients.ChatMessage{Role: m.Role, Content: text})
@@ -389,6 +436,12 @@ func (s *Service) Prepare(ctx context.Context, raw []byte, meta RequestMeta) (*P
 	query := lastUserText(messages)
 	p.Query = query
 	p.Recent = recentTurns(messages, recentTurnLimit)
+
+	// sapaan dan terima kasih tidak butuh skill, catatan, atau tool: model cukup
+	// membalas singkat. Skill aktif percakapan dibiarkan untuk pesan berikutnya.
+	if isSmallTalk(messages) {
+		return p, nil
+	}
 	convKey := skillcache.ConversationKey(meta.UserID, meta.ConversationID, firstUserText(messages))
 
 	// 1. hasil seleksi (BM25/embedding, pemilih cadangan bila ambigu, atau dari cache)
@@ -697,6 +750,22 @@ func contentText(raw json.RawMessage) string {
 	return strings.Join(texts, "\n")
 }
 
+// hasImage melaporkan apakah content memuat bagian gambar.
+func hasImage(raw json.RawMessage) bool {
+	var parts []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &parts) != nil {
+		return false
+	}
+	for _, p := range parts {
+		if p.Type == "image_url" {
+			return true
+		}
+	}
+	return false
+}
+
 // injectSystem menaruh block di awal pesan system yang sudah ada. Bila tidak
 // ada pesan system (atau developer), dibuat satu di paling depan.
 func injectSystem(messages []map[string]json.RawMessage, block string) ([]map[string]json.RawMessage, error) {
@@ -782,7 +851,8 @@ type stepResult struct {
 //  3. bila model meminta tool, semua tool dijalankan (bersamaan), hasilnya
 //     ditambahkan ke percakapan, lalu dikirim lagi;
 //  4. diulang sampai model menjawab tanpa meminta tool, atau batas
-//     ToolMaxSteps tercapai (putaran terakhir memakai tool_choice "none");
+//     ToolMaxSteps atau ToolMaxTime tercapai (putaran terakhir memakai
+//     tool_choice "none");
 //  5. client non-stream menerima JSON utuh di akhir.
 //
 // Pemakaian token semua putaran dijumlahkan.
@@ -805,14 +875,18 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 	defer out.stop()
 
 	maxSteps := max(s.ToolMaxSteps, 1)
+	start := time.Now()
+	toolTokens := 0 // perkiraan token semua hasil tool sejauh ini
 	var total openai.Usage
 	hasUsage := false
 	var allText strings.Builder
 
 	for step := 1; ; step++ {
-		last := step > maxSteps
+		last := step > maxSteps || (step > 1 && s.outOfTime(start)) || (s.ToolMaxTokens > 0 && toolTokens >= s.ToolMaxTokens)
 		if last {
 			body["tool_choice"] = json.RawMessage(`"none"`)
+			m, _ := json.Marshal(map[string]string{"role": "user", "content": lastStepNote})
+			messages = append(messages, m)
 		}
 		body["messages"], _ = json.Marshal(messages)
 		reqBody, _ := json.Marshal(body)
@@ -833,16 +907,17 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 		if err != nil && ctx.Err() == nil {
 			status = http.StatusBadGateway
 		}
-		if (err != nil || status/100 != 2) && ctx.Err() == nil && s.canFallback(ctx, status) {
+		if (err != nil || status/100 != 2) && ctx.Err() == nil && s.canFallback(ctx, status, errBody) {
 			upstream := ""
 			if err != nil {
 				upstream = err.Error()
 			} else {
 				upstream = errorMessage(errBody)
 			}
-			text, model, ferr := s.fallbackChat(ctx, out, messages, status, upstream)
+			text, model, ferr := s.fallbackChat(ctx, out, p, messages, status, upstream)
 			if ferr == nil {
 				onText(text)
+				markAccount(w)
 				res.Status = http.StatusOK
 				out.finish(model, allText.String(), "stop", res.Usage, includeUsage)
 				return res
@@ -922,11 +997,25 @@ func (s *Service) RunWithTools(w http.ResponseWriter, r *http.Request, p *Prepar
 					zap.String("error", clipText(text, 300)))
 				text = "ERROR: " + text
 			}
+			if s.ToolMaxTokens > 0 {
+				text = llmtool.CutResult(text, s.ToolMaxTokens-toolTokens)
+			}
+			toolTokens += tokens.Estimate(text)
 			m, _ := json.Marshal(map[string]string{"role": "tool", "tool_call_id": c.ID, "content": text})
 			messages = append(messages, m)
 			p.ToolCalls = append(p.ToolCalls, c.Function.Name)
 		}
 	}
+}
+
+// lastStepNote menyertai putaran terakhir: tanpa ini model bisa membalas akan
+// mengambil data lagi, atau menyimpulkan seolah datanya lengkap.
+const lastStepNote = "[Catatan sistem] Tidak bisa mengambil data lagi. Jawab sekarang dengan data yang sudah ada, " +
+	"dan sebutkan singkat bagian yang belum sempat dicek bila ada."
+
+// outOfTime melaporkan apakah waktu untuk memakai tool sudah habis.
+func (s *Service) outOfTime(start time.Time) bool {
+	return s.ToolMaxTime > 0 && time.Since(start) >= s.ToolMaxTime
 }
 
 // chatStep mengirim satu putaran ke 9Router dengan streaming dan merakit

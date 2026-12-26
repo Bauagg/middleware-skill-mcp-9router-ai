@@ -71,6 +71,8 @@ const (
 	modelsTTL     = 10 * time.Minute
 	modelsErrTTL  = time.Minute
 	modelsTimeout = 5 * time.Second
+	// batas waktu membuat satu gambar: Gemini bisa diam beberapa menit
+	imageTimeout = 10 * time.Minute
 )
 
 type modelList struct {
@@ -88,9 +90,8 @@ const (
 
 // Options adalah pengaturan Service.
 type Options struct {
-	Size    string        // ukuran gambar, mis. 1024x1024
-	BaseURL string        // alamat publik middleware, untuk link gambar
-	Timeout time.Duration // batas waktu membuat satu gambar
+	Size    string // ukuran gambar, mis. 1024x1024
+	BaseURL string // alamat publik middleware, untuk link gambar
 }
 
 // Service menyediakan tool generate_image.
@@ -298,7 +299,7 @@ func (s *Service) generate(ctx context.Context, prompt, size, only string, input
 			continue
 		}
 
-		attemptCtx, cancel := context.WithTimeout(ctx, s.opt.Timeout)
+		attemptCtx, cancel := context.WithTimeout(ctx, imageTimeout)
 		img, err := s.gen.GenerateWith(attemptCtx, model, prompt, size, inputs)
 		cancel()
 		if err == nil {

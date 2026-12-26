@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +49,7 @@ import (
 const (
 	listTimeout      = 30 * time.Second
 	firstListTimeout = 10 * time.Second // percobaan pertama saat chat: jangan menahan jawaban lama
+	listRetryAfter   = 15 * time.Second // jeda sebelum server yang gagal dicoba lagi saat chat
 	loginTimeout     = 30 * time.Second
 	descMaxRunes     = 1500 // deskripsi tool yang dikirim ke model dipotong supaya hemat token
 	clientName       = "middleware-skill-ai"
@@ -103,9 +105,16 @@ type conn struct {
 	err         string
 	tools       []clients.MCPTool
 	refreshedAt *time.Time
-	tried       bool
-	refreshing  bool
+	failedAt    time.Time     // percobaan gagal terakhir
+	refreshing  chan struct{} // nil = tidak sedang mengambil daftar tool; ditutup saat selesai
 	lastUsed    time.Time
+}
+
+// needsFirstList melaporkan bahwa daftar tool server belum pernah didapat, jadi chat perlu menunggunya. Server yang
+// tadi mati (misalnya sedang di-deploy) dicoba lagi, dengan jeda supaya server mati tidak menahan setiap chat.
+// Dipanggil sambil memegang c.mu.
+func (c *conn) needsFirstList(now time.Time) bool {
+	return c.refreshedAt == nil && now.Sub(c.failedAt) > listRetryAfter
 }
 
 // toolEntry adalah satu tool di index milik seorang user.
@@ -146,6 +155,12 @@ type Service struct {
 func NewService(repo *Repository, box *secretbox.Box, cfg *FileConfig, opt Options) *Service {
 	s := &Service{repo: repo, box: box, opt: opt, conns: map[string]*conn{}, userDefs: map[string]userDefsEntry{}}
 	for name, sc := range cfg.Servers {
+		// header berisi ${ENV} yang kosong (mis. API key belum diisi di .env): server dimatikan, bukan gagal terus
+		if missing := missingEnv(sc.Headers); len(missing) > 0 && sc.IsEnabled() {
+			off := false
+			sc.Enabled = &off
+			logger.Info("server mcp dimatikan: env header kosong", zap.String("server", name), zap.Strings("env", missing))
+		}
 		s.global = append(s.global, serverDef{Name: name, Cfg: sc})
 	}
 	sort.Slice(s.global, func(i, j int) bool { return s.global[i].Name < s.global[j].Name })
@@ -283,7 +298,7 @@ func (s *Service) connFor(user string, d serverDef) *conn {
 	}
 	c := &conn{user: user, name: d.Name, shared: d.Shared, cfg: d.Cfg, state: StateConnecting, lastUsed: time.Now()}
 	c.tokens = &tokenHandler{svc: s, user: user, server: d.Name}
-	c.client = clients.NewMCPClient(d.Name, d.Cfg.URL, expandHeaders(d.Cfg.Headers), c.tokens)
+	c.client = clients.NewMCPClient(d.Name, d.Cfg.URL, expandHeaders(d.Cfg.Headers), d.Cfg.ForwardHeaders, c.tokens)
 	s.conns[key] = c
 	return c
 }
@@ -304,8 +319,8 @@ func (s *Service) existing(ctx context.Context, user string) []*conn {
 	return out
 }
 
-// ensure menyiapkan koneksi user ke semua server aktifnya. Server yang belum
-// pernah dicoba diambil daftar tool-nya sekarang (bersamaan, dibatasi
+// ensure menyiapkan koneksi user ke semua server aktifnya. Server yang daftar
+// tool-nya belum pernah didapat diambil sekarang (bersamaan, dibatasi
 // firstListTimeout); yang sudah lama diperbarui di latar belakang.
 func (s *Service) ensure(ctx context.Context, user string) []*conn {
 	var out []*conn
@@ -316,11 +331,11 @@ func (s *Service) ensure(ctx context.Context, user string) []*conn {
 		}
 		c := s.connFor(user, d)
 		c.mu.Lock()
-		tried, busy := c.tried, c.refreshing
+		first, busy := c.needsFirstList(time.Now()), c.refreshing != nil
 		stale := s.opt.RefreshInterval > 0 && (c.refreshedAt == nil || time.Since(*c.refreshedAt) > s.opt.RefreshInterval)
 		c.mu.Unlock()
 		switch {
-		case !tried:
+		case first:
 			wg.Add(1)
 			go func(c *conn) {
 				defer wg.Done()
@@ -335,24 +350,33 @@ func (s *Service) ensure(ctx context.Context, user string) []*conn {
 	return out
 }
 
-// refresh mengambil daftar tool satu koneksi dan memperbarui statusnya.
+// refresh mengambil daftar tool satu koneksi dan memperbarui statusnya. Bila
+// chat lain sedang mengambilnya, hasilnya ditunggu: tanpa itu chat yang datang
+// bersamaan setelah server hidup lagi berjalan tanpa tool.
 func (s *Service) refresh(ctx context.Context, c *conn, timeout time.Duration) {
-	c.mu.Lock()
-	if c.refreshing {
-		c.mu.Unlock()
-		return
-	}
-	c.refreshing = true
-	c.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
+
+	c.mu.Lock()
+	if running := c.refreshing; running != nil {
+		c.mu.Unlock()
+		select {
+		case <-running:
+		case <-ctx.Done():
+		}
+		return
+	}
+	done := make(chan struct{})
+	c.refreshing = done
+	c.mu.Unlock()
+
 	tools, err := c.client.ListTools(ctx)
 	now := time.Now()
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.refreshing, c.tried = false, true
+	c.refreshing = nil
+	close(done)
 	switch {
 	case err == nil:
 		c.state, c.err, c.tools, c.refreshedAt = StateConnected, "", tools, &now
@@ -361,7 +385,7 @@ func (s *Service) refresh(ctx context.Context, c *conn, timeout time.Duration) {
 		c.state, c.err, c.tools, c.refreshedAt = StateNeedsLogin, "", nil, &now
 	default:
 		// daftar tool lama tetap dipakai bila gagal sesaat
-		c.state, c.err = StateError, err.Error()
+		c.state, c.err, c.failedAt = StateError, err.Error(), now
 		logger.Warn("mcp gagal mengambil daftar tool", zap.String("user", c.user), zap.String("server", c.name), zap.Error(err))
 	}
 }
@@ -414,9 +438,7 @@ func (idx *index) score(query string) []scored {
 	}
 	var hits []scored
 	for i, sc := range idx.corpus.Score(bm25.Tokenize(query)) {
-		if sc > 0 {
-			hits = append(hits, scored{entry: idx.entries[i], score: sc})
-		}
+		hits = append(hits, scored{entry: idx.entries[i], score: sc})
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
 	return hits
@@ -427,21 +449,80 @@ func (idx *index) score(query string) []scored {
 // ---------------------------------------------------------------------------
 
 // Select memilih tool milik user di ctx yang cocok dengan pesan (maks
-// MaxTools, skor minimal MinScore). Pesan yang tidak menyinggung tool apa pun
-// tidak membawa tool sama sekali, jadi tidak menambah token.
+// MaxTools, skor tertinggi dulu). Sebuah tool cocok bila skornya minimal
+// MinScore, atau pesannya menyebut kata kunci server-nya: skor BM25 saja tidak
+// cukup, karena kata yang ada di semua tool (kata kunci, saat hanya satu server
+// yang tersambung) bernilai hampir nol. Pesan yang tidak menyinggung tool apa
+// pun tidak membawa tool sama sekali, jadi tidak menambah token.
 func (s *Service) Select(ctx context.Context, query string) []llmtool.Spec {
 	user := userctx.From(ctx)
 	if s.opt.MaxTools <= 0 || user == "" {
 		return nil
 	}
-	var out []llmtool.Spec
-	for _, h := range buildIndex(s.ensure(ctx, user)).score(query) {
-		if h.score < s.opt.MinScore || len(out) == s.opt.MaxTools {
-			break
+	return s.pick(ctx, s.ensure(ctx, user), query)
+}
+
+// pick memilih tool dari koneksi yang sudah disiapkan (lihat Select).
+func (s *Service) pick(ctx context.Context, conns []*conn, query string) []llmtool.Spec {
+	usable, mentioned := map[*conn]bool{}, map[*conn]bool{}
+	for _, c := range conns {
+		usable[c] = hasForwardHeaders(ctx, c.cfg) // false: butuh konteks dari aplikasi pemanggil yang tidak dibawa chat ini
+		mentioned[c] = mentions(query, c.cfg.Keywords)
+	}
+	hits := buildIndex(conns).score(query)
+	matched := map[*conn]bool{} // server yang minimal satu tool-nya cocok
+	for _, c := range conns {
+		// aplikasi yang mengirim konteksnya sendiri (mis. Luma) selalu bertanya tentang datanya, jadi tool pokoknya
+		// ikut walau pesannya hanya "lanjut" atau "bagi yang tadi"
+		matched[c] = usable[c] && len(c.cfg.ForwardHeaders) > 0
+	}
+	for _, h := range hits {
+		if c := h.entry.conn; usable[c] && (h.score >= s.opt.MinScore || mentioned[c]) {
+			matched[c] = true
 		}
-		out = append(out, llmtool.Spec{Name: h.entry.name, Source: h.entry.conn.name, Definition: h.entry.spec})
+	}
+	core := func(h scored) bool { return slices.Contains(h.entry.conn.cfg.CoreTools, h.entry.tool.Name) }
+	var out []llmtool.Spec
+	add := func(h scored) {
+		if len(out) < s.opt.MaxTools {
+			out = append(out, llmtool.Spec{Name: h.entry.name, Source: h.entry.conn.name, Definition: h.entry.spec})
+		}
+	}
+	for _, h := range hits {
+		if matched[h.entry.conn] && core(h) {
+			add(h)
+		}
+	}
+	for _, h := range hits {
+		if c := h.entry.conn; usable[c] && !core(h) && (h.score >= s.opt.MinScore || mentioned[c]) {
+			add(h)
+		}
 	}
 	return out
+}
+
+// mentions melaporkan apakah pesan menyebut salah satu kata kunci server,
+// termasuk yang berakhiran ("karyawanku") atau salah ketik satu huruf.
+func mentions(query string, keywords []string) bool {
+	var in llmtool.Intent
+	for _, k := range keywords {
+		k = strings.ToLower(strings.TrimSpace(k))
+		switch n := len([]rune(k)); {
+		case k == "":
+		case strings.Contains(k, " "):
+			if strings.Contains(strings.ToLower(query), k) {
+				return true
+			}
+		case n < 4:
+			in.Words = append(in.Words, k)
+		default:
+			in.Prefixes = append(in.Prefixes, k)
+			if n > 4 {
+				in.Fuzzy = append(in.Fuzzy, k)
+			}
+		}
+	}
+	return in.Match(query)
 }
 
 // Has melaporkan apakah tool ini milik salah satu server MCP user di ctx.
@@ -457,6 +538,10 @@ func (s *Service) Call(ctx context.Context, name, args string) llmtool.Result {
 	e := buildIndex(s.existing(ctx, userctx.From(ctx))).byName[name]
 	if e == nil {
 		return llmtool.Result{Text: "tool " + name + " tidak dikenal atau servernya sedang tidak terhubung", IsError: true}
+	}
+	if !hasForwardHeaders(ctx, e.conn.cfg) {
+		return llmtool.Result{Text: "tool " + name + " hanya bisa dipakai lewat aplikasi yang mengirim " +
+			strings.Join(e.conn.cfg.ForwardHeaders, ", "), IsError: true}
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, s.opt.ToolTimeout)
@@ -482,10 +567,12 @@ func (s *Service) Call(ctx context.Context, name, args string) llmtool.Result {
 	}
 
 	text := res.Text
-	if s.opt.ResultMaxTokens > 0 {
-		if cut, ok := tokens.Truncate(text, s.opt.ResultMaxTokens); ok {
-			text = cut + "\n[... hasil tool dipotong karena batas token]"
-		}
+	limit := s.opt.ResultMaxTokens
+	if e.conn.cfg.ResultMaxTokens > 0 {
+		limit = e.conn.cfg.ResultMaxTokens
+	}
+	if limit > 0 {
+		text = llmtool.CutResult(text, limit)
 	}
 	if strings.TrimSpace(text) == "" {
 		text = "(tool selesai tanpa keluaran)"
@@ -578,6 +665,9 @@ func (s *Service) Tools(ctx context.Context, user, q string, limit int) []ToolIn
 		for _, h := range idx.score(q) {
 			ti := info(h.entry)
 			sc, sel := h.score, selected[h.entry.name]
+			if sc == 0 && !sel {
+				continue
+			}
 			ti.Score, ti.Selected = &sc, &sel
 			out = append(out, ti)
 		}
@@ -764,7 +854,7 @@ func (s *Service) AddServer(ctx context.Context, user, name, rawURL string, keyw
 
 	// cek: apakah benar server MCP? (401 = server MCP yang butuh login, sah)
 	note := ""
-	probe := clients.NewMCPClient(name, u.String(), nil, nil)
+	probe := clients.NewMCPClient(name, u.String(), nil, nil, nil)
 	pctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	_, perr := probe.ListTools(pctx)
 	cancel()
@@ -1190,6 +1280,35 @@ func normalizeSchema(raw json.RawMessage) map[string]any {
 		m["properties"] = map[string]any{}
 	}
 	return m
+}
+
+// hasForwardHeaders melaporkan apakah request chat di ctx membawa semua header
+// yang diteruskan ke server ini (selalu true bila server tidak meminta apa pun).
+func hasForwardHeaders(ctx context.Context, cfg ServerConfig) bool {
+	if len(cfg.ForwardHeaders) == 0 {
+		return true
+	}
+	src := userctx.RequestHeader(ctx)
+	for _, name := range cfg.ForwardHeaders {
+		if src == nil || src.Get(name) == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// missingEnv adalah nama env yang dipakai nilai header (${NAMA}) tetapi kosong.
+func missingEnv(h map[string]string) []string {
+	var out []string
+	for _, v := range h {
+		os.Expand(v, func(name string) string {
+			if os.Getenv(name) == "" {
+				out = append(out, name)
+			}
+			return ""
+		})
+	}
+	return out
 }
 
 // expandHeaders mengganti ${NAMA_ENV} di nilai header dengan isi env.

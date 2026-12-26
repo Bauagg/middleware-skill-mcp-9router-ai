@@ -17,6 +17,10 @@ var (
 	ErrUsageLimit = errors.New("limit akun habis")
 	// ErrBlocked: provider membatasi server ini sementara.
 	ErrBlocked = errors.New("provider membatasi server ini sementara")
+	// ErrSlow: akun ini tidak menjawab sampai batas waktu satu percobaan.
+	ErrSlow = errors.New("akun ini terlalu lama menjawab")
+	// ErrTemporary: provider sedang gangguan sesaat; permintaan yang sama layak dicoba lagi.
+	ErrTemporary = errors.New("provider sedang gangguan sementara")
 	// ErrUnsupported: driver tidak mendukung fitur ini.
 	ErrUnsupported = errors.New("provider ini tidak mendukung fitur ini")
 )
@@ -60,6 +64,10 @@ type DriverInfo struct {
 	// gambar; kemampuan yang modelnya kosong tidak dipakai).
 	NeedsBaseURL bool `json:"needs_base_url"`
 	ModelFields  bool `json:"model_fields"`
+	// Isian awal provider bawaan (dibuat Seed); admin bisa mengubahnya.
+	DefaultBaseURL    string `json:"-"`
+	DefaultChatModel  string `json:"-"`
+	DefaultImageModel string `json:"-"`
 
 	// Builtin: satu provider dibuat otomatis untuk driver ini dan tidak bisa dihapus.
 	Builtin bool `json:"builtin"`

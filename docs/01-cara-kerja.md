@@ -77,6 +77,7 @@ Skill, context pack, dan catatan hanyalah **bonus**. Bila salah satu bagian gaga
 | Redis mati saat server sudah berjalan | Cache dilewati (status `off`), pulih sendiri saat Redis hidup lagi |
 | Embedding gagal | Request itu memakai BM25 |
 | Pemilih cadangan timeout | Keputusan diambil dari skor saja |
+| 9Router gagal saat chat (limit atau kuota habis, key ditolak, error server, model tidak tersedia) | Chat dijawab akun AI yang dihubungkan user di middleware, bila ada. Tool tetap jalan (ditawarkan sebagai teks, `proxy/fallback_tools.go`), tetapi gambar tidak terlihat. Request yang memang salah tetap dijawab error. Urutannya bisa dibalik per request lewat [`X-AI-Source`](07-api.md#siapa-yang-menjawab-chat-header-x-ai-source) |
 | Pencarian catatan memori lambat atau gagal | Request jalan tanpa catatan |
 | Database gagal saat membaca context pack | Teks context pack terakhir tetap dipakai |
 

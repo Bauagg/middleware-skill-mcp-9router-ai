@@ -176,8 +176,10 @@ type MCPConfig struct {
 	MaxTools        int           // MCP_MAX_TOOLS: tool maksimal yang dikirim ke model per request (0 = MCP tidak dipakai di chat)
 	MinScore        float64       // MCP_TOOL_MIN_SCORE: skor BM25 minimal sebuah tool supaya dikirim
 	MaxSteps        int           // MCP_MAX_STEPS: putaran panggil-tool maksimal per request
+	MaxTime         time.Duration // MCP_MAX_TIME: setelah ini model wajib menjawab dengan data yang sudah ada (0 = tanpa batas)
 	ToolTimeout     time.Duration // MCP_TOOL_TIMEOUT: batas waktu satu pemanggilan tool
 	ResultMaxTokens int           // MCP_TOOL_RESULT_MAX_TOKENS: batas token hasil satu tool yang diberikan ke model
+	TotalMaxTokens  int           // MCP_TOOL_TOTAL_MAX_TOKENS: batas token gabungan hasil semua tool per request (0 = tanpa batas)
 	RefreshInterval time.Duration // MCP_REFRESH_INTERVAL: seberapa sering daftar tool diambil ulang (0 = hanya saat start/login)
 
 	// --- pasang MCP dari GitHub (container terpisah) ---
@@ -194,9 +196,8 @@ type MCPConfig struct {
 
 // ImageConfig berisi pengaturan pembuat gambar lewat chat (tool generate_image).
 type ImageConfig struct {
-	Size    string        // IMAGE_SIZE: ukuran bawaan, mis. 1024x1024
-	Path    string        // IMAGE_PATH: folder penyimpanan gambar
-	Timeout time.Duration // IMAGE_TIMEOUT: batas waktu membuat satu gambar
+	Size string // IMAGE_SIZE: ukuran bawaan, mis. 1024x1024
+	Path string // IMAGE_PATH: folder penyimpanan gambar
 }
 
 // WebSearchConfig berisi pengaturan pencarian web lewat SearXNG (tool web_search).
@@ -241,10 +242,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	image, err := loadImageConfig()
-	if err != nil {
-		return nil, err
-	}
+	image := loadImageConfig()
 
 	webSearch := WebSearchConfig{URL: strings.TrimSpace(getEnv("WEB_SEARCH_URL", ""))}
 	if webSearch.MaxResults, err = getEnvInt("WEB_SEARCH_MAX_RESULTS", 8); err != nil {
@@ -519,13 +517,19 @@ func loadMCPConfig() (MCPConfig, error) {
 	if c.MinScore, err = getEnvFloat("MCP_TOOL_MIN_SCORE", 1.0); err != nil {
 		return c, err
 	}
-	if c.MaxSteps, err = getEnvInt("MCP_MAX_STEPS", 6); err != nil {
+	if c.MaxSteps, err = getEnvInt("MCP_MAX_STEPS", 12); err != nil {
+		return c, err
+	}
+	if c.MaxTime, err = getEnvDuration("MCP_MAX_TIME", 55*time.Second); err != nil {
 		return c, err
 	}
 	if c.ToolTimeout, err = getEnvDuration("MCP_TOOL_TIMEOUT", 60*time.Second); err != nil {
 		return c, err
 	}
 	if c.ResultMaxTokens, err = getEnvInt("MCP_TOOL_RESULT_MAX_TOKENS", 4000); err != nil {
+		return c, err
+	}
+	if c.TotalMaxTokens, err = getEnvInt("MCP_TOOL_TOTAL_MAX_TOKENS", 80000); err != nil {
 		return c, err
 	}
 	if c.RefreshInterval, err = getEnvDuration("MCP_REFRESH_INTERVAL", 30*time.Minute); err != nil {
@@ -551,8 +555,8 @@ func loadMCPConfig() (MCPConfig, error) {
 		return c, fmt.Errorf("MCP_RUNNER_MEMORY_MB minimal 128, MCP_RUNNER_CPUS dan MCP_RUNNER_START_TIMEOUT harus > 0")
 	}
 
-	if c.MaxTools < 0 || c.MaxSteps < 0 || c.ResultMaxTokens < 0 {
-		return c, fmt.Errorf("MCP_MAX_TOOLS, MCP_MAX_STEPS, dan MCP_TOOL_RESULT_MAX_TOKENS tidak boleh negatif")
+	if c.MaxTools < 0 || c.MaxSteps < 0 || c.ResultMaxTokens < 0 || c.TotalMaxTokens < 0 {
+		return c, fmt.Errorf("MCP_MAX_TOOLS, MCP_MAX_STEPS, MCP_TOOL_RESULT_MAX_TOKENS, dan MCP_TOOL_TOTAL_MAX_TOKENS tidak boleh negatif")
 	}
 	if c.MaxSteps == 0 {
 		c.MaxSteps = 1
@@ -564,20 +568,11 @@ func loadMCPConfig() (MCPConfig, error) {
 }
 
 // Model gambar tidak diatur di sini: diambil dari akun 9Router user.
-func loadImageConfig() (ImageConfig, error) {
-	c := ImageConfig{
+func loadImageConfig() ImageConfig {
+	return ImageConfig{
 		Size: strings.TrimSpace(getEnv("IMAGE_SIZE", "1024x1024")),
 		Path: strings.TrimSpace(getEnv("IMAGE_PATH", "images")),
 	}
-
-	var err error
-	if c.Timeout, err = getEnvDuration("IMAGE_TIMEOUT", 2*time.Minute); err != nil {
-		return c, err
-	}
-	if c.Timeout <= 0 {
-		c.Timeout = 2 * time.Minute
-	}
-	return c, nil
 }
 
 // DSN menyusun connection string PostgreSQL untuk GORM.

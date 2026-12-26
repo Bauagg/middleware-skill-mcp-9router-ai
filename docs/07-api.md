@@ -31,7 +31,21 @@ Middleware adalah alat di depan 9Router milik user, bukan pemilik akun 9Router. 
 | Key 9Router | header **`X-Router-Key`**, wajib untuk semua `/v1/*` | **401** `invalid_api_key` |
 | Model 9Router | field **`model`** di body `POST /v1/chat/completions` | **400** `invalid_request_error` |
 
-Key itu dipakai untuk **semua** panggilan ke 9Router selama chat tersebut: jawaban, putaran tool, buat gambar, pemilih cadangan skill, dan ekstraksi memori di latar belakang. Biayanya masuk ke akun 9Router user. Header `Authorization` dari client diabaikan, dan `X-API-Key`, `X-Router-URL`, `X-Router-Key`, `X-User-Id` tidak ikut diteruskan ke 9Router. Alamat yang mengarah ke jaringan internal (localhost, IP privat, `169.254.169.254`) ditolak dengan 502, kecuali `ROUTER_ALLOW_PRIVATE_NETWORK=true`. Middleware tidak punya key atau model 9Router sendiri di `.env`. Model untuk pemilih cadangan dan ekstraksi memori sama dengan `model` chat, dan model gambar diambil dari akun user (`GET /v1/models/image`).
+Key itu dipakai untuk **semua** panggilan ke 9Router selama chat tersebut: jawaban, putaran tool, buat gambar, pemilih cadangan skill, dan ekstraksi memori di latar belakang. Biayanya masuk ke akun 9Router user. Header `Authorization` dari client diabaikan, dan `X-API-Key`, `X-Router-URL`, `X-Router-Key`, `X-User-Id`, `X-AI-Source` tidak ikut diteruskan ke 9Router. Alamat yang mengarah ke jaringan internal (localhost, IP privat, `169.254.169.254`) ditolak dengan 502, kecuali `ROUTER_ALLOW_PRIVATE_NETWORK=true`. Middleware tidak punya key atau model 9Router sendiri di `.env`. Model untuk pemilih cadangan dan ekstraksi memori sama dengan `model` chat, dan model gambar diambil dari akun user (`GET /v1/models/image`).
+
+### Siapa yang menjawab chat: header `X-AI-Source`
+
+Opsional, hanya untuk `POST /v1/chat/completions`. Dipakai aplikasi yang 9Router-nya dibagi ke banyak user (mis. Luma), supaya user yang sudah menghubungkan akun AI tidak menghabiskan kuota bersama.
+
+| Isi | Yang menjawab |
+|---|---|
+| kosong | 9Router dulu, akun AI user bila 9Router gagal |
+| `account-first` | Akun AI user dulu, 9Router bila akunnya tidak ada atau gagal. Chat bergambar langsung ke 9Router karena akun AI hanya menerima teks |
+| `account-only` | Hanya akun AI user. 9Router tidak pernah dipanggil |
+
+Selama akun AI user yang menjawab, pemilih cadangan skill dan ekstraksi memori juga tidak memanggil 9Router. Respons yang dijawab akun AI user membawa header `X-AI-Source: account` (tidak ada bila 9Router gagal di tengah stream lalu diganti akun).
+
+Error `account-only` (`error.type`): `no_ai_account` (**402**, belum ada akun terhubung), `ai_account_limit` (**429**, limit akun habis), `ai_account_error` (**502**, akun gagal menjawab).
 
 ## Identitas user: header `X-User-Id`
 

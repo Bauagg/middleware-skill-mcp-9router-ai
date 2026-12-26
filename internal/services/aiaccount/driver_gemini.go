@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -46,6 +47,10 @@ type geminiSession struct{ s *gw.Session }
 // Jawaban Gemini tanpa gambar/video yang berarti limitnya habis.
 var reLimit = regexp.MustCompile(`(?i)limit|quota|try again (later|in|after)|reached|batas|kuota|coba lagi (nanti|dalam)`)
 
+// Jawaban Gemini saat akun ini sedang tidak diberi alat gambar, padahal limitnya
+// belum tentu habis: akun lain bisa saja punya.
+var reNoImageTool = regexp.MustCompile(`(?i)image generation (tool|feature|capability)?\s*(is|are)?\s*(not|n't|isn't) available|tool isn't available|unable to generate (that|this|the) image right now|(alat|fitur) (pembuat(an)? )?gambar.{0,30}(tidak|belum) (tersedia|aktif)`)
+
 // Jawaban Gemini yang berarti error sementara (bukan penolakan).
 var reGlitch = regexp.MustCompile(`(?i)encountered an error|something went wrong|terjadi (kesalahan|error)`)
 
@@ -66,11 +71,43 @@ func (g *geminiSession) Secret() (map[string]string, bool) { return g.s.Cookies(
 // Chat mengirim seluruh percakapan sebagai satu pesan: Gemini Web tidak
 // mengenal pesan system dan riwayat dari luar, jadi keduanya ditulis sebagai teks.
 func (g *geminiSession) Chat(ctx context.Context, messages []clients.ChatMessage) (string, error) {
-	r, err := g.s.Generate(ctx, transcript(messages, maxPromptRunes))
+	return chatPlain(messages, func(m []clients.ChatMessage) (string, error) {
+		r, err := g.s.GenerateText(ctx, transcript(m, maxPromptRunes))
+		if err != nil {
+			return "", geminiErr(err)
+		}
+		return strings.TrimSpace(r.Text), nil
+	})
+}
+
+// plainTextRule menahan komponen tampilan yang hanya dikenal gemini.google.com,
+// dan data pribadi pemilik akun (Drive, Gmail): yang membaca jawaban ini bisa
+// orang lain di usaha yang sama.
+const plainTextRule = "Jawab dengan teks dan markdown biasa (tabel boleh). Jangan memakai widget, simulasi interaktif, atau tag seperti <TemplateWidget> dan <Elicitation>. " +
+	"Jangan memakai, mencari, atau menyebut isi Google Drive, Gmail, Kalender, atau riwayat pribadi pemilik akun ini. Pakai hanya isi percakapan ini dan tool yang disebut di dalamnya."
+
+const rewriteAsText = "Tulis ulang jawabanmu di atas sebagai teks dan tabel markdown biasa, dengan angka yang sama. Ganti isi widget-nya dengan tabel. Langsung jawabannya saja, tanpa menyebut penulisan ulang ini."
+
+// chatPlain meminta jawaban dan memastikan hasilnya teks biasa. Bila Gemini
+// tetap memakai widget, jawabannya diminta ditulis ulang satu kali, karena
+// angka di dalam widget ikut hilang kalau hanya dibuang.
+func chatPlain(messages []clients.ChatMessage, ask func([]clients.ChatMessage) (string, error)) (string, error) {
+	messages = append([]clients.ChatMessage{{Role: "system", Content: plainTextRule}}, messages...)
+	raw, err := ask(messages)
 	if err != nil {
-		return "", geminiErr(err)
+		return "", err
 	}
-	text := strings.TrimSpace(r.Text)
+	text, lostContent := gw.StripWidgets(raw)
+	if lostContent {
+		again, err := ask(append(messages,
+			clients.ChatMessage{Role: "assistant", Content: raw},
+			clients.ChatMessage{Role: "user", Content: rewriteAsText}))
+		if err != nil {
+			logger.Warn("jawaban Gemini berisi widget dan gagal ditulis ulang", zap.Error(err))
+		} else if rewritten, _ := gw.StripWidgets(again); rewritten != "" {
+			text = rewritten
+		}
+	}
 	if text == "" {
 		return "", errors.New("Gemini tidak menjawab")
 	}
@@ -92,21 +129,74 @@ func (g *geminiSession) ImageWith(ctx context.Context, prompt, _ string, inputs 
 	if len(files) > 0 {
 		instruction = "Generate an image using the attached images as instructed: "
 	}
-	r, err := g.s.GenerateWith(ctx, instruction+prompt, files)
+	r, err := g.askImage(ctx, instruction+prompt, files)
+	if err == nil && isGlitch(r) {
+		// error sesaat biasanya hilang bila diminta sekali lagi, seperti saran Gemini sendiri
+		logger.Warn("Gemini error sementara saat membuat gambar, dicoba sekali lagi", zap.String("jawaban", clip(r.Text, 200)))
+		r, err = g.askImage(ctx, instruction+prompt, files)
+	}
 	if err != nil {
-		return nil, geminiErr(err)
+		return nil, err
 	}
 	if len(r.Images) == 0 {
-		if reLimit.MatchString(r.Text) {
-			return nil, classify(ErrUsageLimit, errors.New("limit gambar Gemini habis"))
-		}
-		return nil, fmt.Errorf("Gemini tidak membuat gambar: %s", clip(r.Text, 300))
+		return nil, noImageError(r.Text)
 	}
 	data, err := g.s.DownloadImage(ctx, r, r.Images[0])
 	if err != nil {
 		return nil, geminiErr(err)
 	}
 	return &clients.GeneratedImage{Data: data, MIME: http.DetectContentType(data)}, nil
+}
+
+// askImage meminta gambar sekali; bila sambungannya macet, hasilnya diambil dari percakapannya.
+func (g *geminiSession) askImage(ctx context.Context, prompt string, files []gw.File) (*gw.Reply, error) {
+	r, err := g.s.GenerateImage(ctx, prompt, files)
+	if err != nil {
+		return nil, geminiErr(err)
+	}
+	if r.Stalled && r.Pending() {
+		if r, err = g.awaitReply(ctx, r, imageSettled()); err != nil {
+			return nil, fmt.Errorf("sambungan Gemini macet dan gambarnya belum ada di percakapannya: %w", geminiErr(err))
+		}
+	}
+	return r, nil
+}
+
+// textOnlyPolls: berapa kali berturut-turut percakapannya berisi teks yang sama tanpa gambar sebelum teks itu
+// dianggap jawaban akhir (sekitar satu menit). Teks pengantar bisa muncul lebih dulu daripada gambarnya.
+const textOnlyPolls = 5
+
+// imageSettled memutuskan kapan percakapan gambar selesai dibaca: gambarnya ada, Gemini bilang alat gambarnya tidak
+// tersedia, atau jawabannya tetap teks saja. Tanpa ini penolakan berupa teks ditunggu sampai batas waktu habis.
+func imageSettled() func(*gw.Reply) bool {
+	text, same := "", 0
+	return func(latest *gw.Reply) bool {
+		if len(latest.Images) > 0 || reNoImageTool.MatchString(latest.Text) {
+			return true
+		}
+		if latest.Text == "" || latest.Text != text {
+			text, same = latest.Text, 1
+			return false
+		}
+		same++
+		return same >= textOnlyPolls
+	}
+}
+
+// isGlitch menandai jawaban tanpa gambar yang hanya berisi error sementara, bukan limit atau penolakan.
+func isGlitch(r *gw.Reply) bool {
+	return len(r.Images) == 0 && reGlitch.MatchString(r.Text) && !reLimit.MatchString(r.Text) && !reNoImageTool.MatchString(r.Text)
+}
+
+// noImageError menerjemahkan jawaban teks Gemini atas permintaan gambar.
+func noImageError(text string) error {
+	switch {
+	case reNoImageTool.MatchString(text):
+		return classify(ErrUnsupported, errors.New("akun ini sedang tidak bisa membuat gambar di Gemini"))
+	case reLimit.MatchString(text):
+		return classify(ErrUsageLimit, fmt.Errorf("limit gambar Gemini habis: %s", clip(text, 200)))
+	}
+	return fmt.Errorf("Gemini tidak membuat gambar: %s", clip(text, 300))
 }
 
 func (g *geminiSession) Video(ctx context.Context, prompt string) ([]byte, error) {
@@ -158,15 +248,20 @@ func (g *geminiSession) awaitVideo(ctx context.Context, r *gw.Reply) (*gw.Reply,
 	return g.awaitReply(ctx, r, func(latest *gw.Reply) bool { return len(latest.Videos) > 0 })
 }
 
-// awaitReply membaca ulang percakapan sampai ready terpenuhi, atau Gemini menjawab limit habis.
+// awaitReply membaca ulang percakapan sampai ready terpenuhi, atau Gemini menjawab limit habis. Bila waktunya habis,
+// error-nya memuat isi terakhir percakapan: tanpa itu "tidak terbaca" dan "Gemini diam" tidak bisa dibedakan.
 func (g *geminiSession) awaitReply(ctx context.Context, r *gw.Reply, ready func(*gw.Reply) bool) (*gw.Reply, error) {
+	last := "belum sempat dibaca"
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("%w (%s)", ctx.Err(), last)
 		case <-time.After(videoPoll):
 		}
 		latest, err := g.s.LatestReply(ctx, r)
+		if ctx.Err() == nil {
+			last = describePoll(latest, err)
+		}
 		if err != nil {
 			if errors.Is(err, gw.ErrAuth) || errors.Is(err, gw.ErrBlocked) {
 				return nil, err
@@ -180,6 +275,23 @@ func (g *geminiSession) awaitReply(ctx context.Context, r *gw.Reply, ready func(
 			return latest, nil
 		}
 	}
+}
+
+// describePoll meringkas satu kali baca percakapan untuk pesan error.
+func describePoll(latest *gw.Reply, err error) string {
+	switch {
+	case err != nil:
+		// alamatnya memuat pengenal sesi Google, jadi hanya sebabnya yang ditulis
+		if u := (*url.Error)(nil); errors.As(err, &u) {
+			err = u.Err
+		}
+		return "percakapan gagal dibaca: " + clip(err.Error(), 200)
+	case latest == nil:
+		return "percakapan belum berisi jawaban"
+	case latest.Text == "":
+		return "jawaban di percakapan masih kosong"
+	}
+	return "jawaban di percakapan: " + clip(latest.Text, 200)
 }
 
 // Music membuat satu musik instrumental (Lyria). Hasilnya file audio, atau video MP4 bila Gemini memberi musiknya
@@ -239,6 +351,8 @@ func geminiErr(err error) error {
 		return classify(ErrUsageLimit, err)
 	case errors.Is(err, gw.ErrBlocked):
 		return classify(ErrBlocked, err)
+	case errors.Is(err, gw.ErrTemporary):
+		return classify(ErrTemporary, err)
 	}
 	return err
 }

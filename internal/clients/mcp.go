@@ -13,6 +13,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Bauagg/middleware-skill-ai/internal/pkg/userctx"
 )
 
 // ErrMCPNeedsLogin berarti server MCP menolak (401/403) dan perlu login OAuth
@@ -50,15 +52,16 @@ type MCPClient struct {
 }
 
 // NewMCPClient membuat klien untuk satu server. headers dikirim di setiap
-// request (mis. API key server yang tidak memakai OAuth).
-func NewMCPClient(name, endpoint string, headers map[string]string, oauth auth.OAuthHandler) *MCPClient {
+// request (mis. API key server yang tidak memakai OAuth); forward adalah nama
+// header request chat yang diteruskan per panggilan (dibaca dari ctx panggilan).
+func NewMCPClient(name, endpoint string, headers map[string]string, forward []string, oauth auth.OAuthHandler) *MCPClient {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	tr.TLSHandshakeTimeout = 10 * time.Second
 
 	var rt http.RoundTripper = tr
-	if len(headers) > 0 {
-		rt = &headerTransport{base: tr, headers: headers}
+	if len(headers) > 0 || len(forward) > 0 {
+		rt = &headerTransport{base: tr, headers: headers, forward: forward}
 	}
 
 	return &MCPClient{
@@ -230,16 +233,25 @@ func resultText(res *mcp.CallToolResult) string {
 	return strings.Join(parts, "\n")
 }
 
-// headerTransport menambahkan header statis ke setiap request.
+// headerTransport menambahkan header statis ke setiap request, dan header
+// request chat yang diteruskan (forward) bila ctx panggilan membawanya.
 type headerTransport struct {
 	base    http.RoundTripper
 	headers map[string]string
+	forward []string
 }
 
 func (t *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	for k, v := range t.headers {
 		r.Header.Set(k, v)
+	}
+	if src := userctx.RequestHeader(r.Context()); src != nil {
+		for _, name := range t.forward {
+			if v := src.Get(name); v != "" {
+				r.Header.Set(name, v)
+			}
+		}
 	}
 	return t.base.RoundTrip(r)
 }

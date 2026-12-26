@@ -31,6 +31,59 @@
         "konten",
         "brand"
       ]
+    },
+    "luma": {
+      "url": "http://luma-mcp:8090/mcp",
+      "headers": {
+        "X-Api-Key": "${LUMA_MCP_API_KEY}"
+      },
+      "forward_headers": [
+        "X-Luma-Context"
+      ],
+      "core_tools": [
+        "data_model",
+        "data_query"
+      ],
+      "result_max_tokens": 80000,
+      "keywords": [
+        "luma",
+        "bisnis",
+        "usaha",
+        "evaluasi",
+        "analisis",
+        "laporan",
+        "data",
+        "berapa",
+        "total",
+        "produk",
+        "stok",
+        "harga",
+        "promo",
+        "pembelian",
+        "pengeluaran",
+        "supplier",
+        "inventori",
+        "penyesuaian",
+        "karyawan",
+        "pegawai",
+        "kategori",
+        "barang",
+        "toko",
+        "penjualan",
+        "omzet",
+        "transaksi",
+        "cabang",
+        "company",
+        "konten",
+        "jadwal",
+        "tayang",
+        "brief",
+        "pemasaran",
+        "akun sosial",
+        "menu",
+        "error",
+        "cara"
+      ]
     }
   }
 }

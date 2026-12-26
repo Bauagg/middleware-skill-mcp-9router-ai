@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,12 +49,22 @@ const (
 	musicCooldown = 12 * time.Hour
 	// jeda akun yang sedang dibatasi provider
 	blockedCooldown = 15 * time.Minute
+	// lama akun yang macet dicoba paling akhir. Tidak dijeda: Gemini kadang
+	// macet di semua akun sekaligus, dan menjeda semuanya membuat chat gagal
+	slowPenalty = 5 * time.Minute
 	// batas waktu satu jawaban chat, satu gambar (generate + unduh), dan satu
-	// video (Veo bisa diam beberapa menit)
+	// video. Gambar dan video boleh lama: Gemini bisa diam beberapa menit
 	chatTimeout  = 3 * time.Minute
-	imageTimeout = 3 * time.Minute
+	imageTimeout = 10 * time.Minute
 	videoTimeout = 10 * time.Minute
 	musicTimeout = 5 * time.Minute
+	// batas satu akun menjawab chat sebelum akun berikutnya dicoba: Gemini
+	// biasanya menjawab dalam 10 sampai 50 detik, tetapi kadang sambungannya
+	// terbuka terus tanpa jawaban
+	chatAttemptTimeout = 80 * time.Second
+	// batas satu akun membuat gambar: gambar biasanya jadi dalam satu sampai dua
+	// menit, dan akun yang diam jarang pulih. Tiga akun muat dalam imageTimeout
+	imageAttemptTimeout = 200 * time.Second
 	// batas waktu cek akun dan perbarui sesi
 	checkTimeout = 30 * time.Second
 )
@@ -67,6 +78,7 @@ type Service struct {
 	drivers map[string]Driver
 	order   []string // urutan driver di form
 
+	slow     sync.Map // id akun -> sampai kapan dianggap macet
 	mu       sync.Mutex
 	sessions map[string]cached // id akun -> sesi aktif
 
@@ -89,7 +101,10 @@ func NewService(repo *Repository, box *secretbox.Box, baseURL string, images *cl
 		sessions: map[string]cached{}, videoSpec: videoToolSpec()}
 	s.register(geminiDriver{})
 	s.register(chatgptDriver{})
-	s.register(openaiDriver{images: images, http: &http.Client{}})
+	openai := openaiDriver{images: images, http: &http.Client{}}
+	s.register(chatgptAPIDriver{openai})
+	s.register(claudeDriver{})
+	s.register(openai)
 	return s
 }
 
@@ -146,6 +161,20 @@ func secretFrom(info DriverInfo, rawCookies, apiKey string) (map[string]string, 
 	return c, nil
 }
 
+// verifyKey menolak API key yang salah sebelum disimpan. Gangguan lain (jaringan, provider) tidak menahan
+// penyimpanan; hasilnya terlihat di status akun lewat CheckAccount.
+func verifyKey(ctx context.Context, p *Provider, d Driver, secret map[string]string) error {
+	if p.Info.Auth != AuthAPIKey {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	if err := d.Open(p, secret).Check(ctx); errors.Is(err, ErrAuth) {
+		return apperror.NewBadRequest("API key ditolak " + p.Name + ": pastikan key disalin lengkap dan masih aktif")
+	}
+	return nil
+}
+
 func cookieCount(info DriverInfo, secret map[string]string) int {
 	if info.Auth == AuthAPIKey {
 		return 0
@@ -162,7 +191,7 @@ func (s *Service) CreateAccount(ctx context.Context, in CreateAccountInput) (*Ac
 	if owner == "" {
 		return nil, apperror.NewUnauthorized("identitas user tidak ada")
 	}
-	p, _, err := s.provider(ctx, in.ProviderID)
+	p, d, err := s.provider(ctx, in.ProviderID)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +200,9 @@ func (s *Service) CreateAccount(ctx context.Context, in CreateAccountInput) (*Ac
 	}
 	secret, err := secretFrom(p.Info, in.Cookies, in.APIKey)
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyKey(ctx, p, d, secret); err != nil {
 		return nil, err
 	}
 	sealed, err := s.seal(secret)
@@ -212,12 +244,15 @@ func (s *Service) UpdateAccount(ctx context.Context, id string, in UpdateAccount
 	}
 	newSecret := (in.Cookies != nil && strings.TrimSpace(*in.Cookies) != "") || (in.APIKey != nil && strings.TrimSpace(*in.APIKey) != "")
 	if newSecret {
-		p, _, err := s.provider(ctx, acc.ProviderID)
+		p, d, err := s.provider(ctx, acc.ProviderID)
 		if err != nil {
 			return nil, err
 		}
 		secret, err := secretFrom(p.Info, deref(in.Cookies), deref(in.APIKey))
 		if err != nil {
+			return nil, err
+		}
+		if err := verifyKey(ctx, p, d, secret); err != nil {
 			return nil, err
 		}
 		sealed, err := s.seal(secret)
@@ -449,6 +484,11 @@ type candidate struct {
 // usable mengambil akun milik user request ini yang boleh dipakai untuk jenis
 // ini, urut prioritas provider lalu akun. Akun user lain tidak pernah dipakai.
 func (s *Service) usable(ctx context.Context, kind string) ([]candidate, error) {
+	return s.connected(ctx, kind, false)
+}
+
+// connected seperti usable; withCooling ikut mengambil akun yang limitnya sedang habis.
+func (s *Service) connected(ctx context.Context, kind string, withCooling bool) ([]candidate, error) {
 	owner := userctx.From(ctx)
 	if owner == "" {
 		return nil, nil
@@ -471,7 +511,7 @@ func (s *Service) usable(ctx context.Context, kind string) ([]candidate, error) 
 		for j := range accs {
 			a := &accs[j]
 			until := cooldownUntil(a, kind)
-			if a.ProviderID == p.ID && a.Enabled && a.Status != StatusNeedsLogin && (until == nil || now.After(*until)) {
+			if a.ProviderID == p.ID && a.Enabled && a.Status != StatusNeedsLogin && (withCooling || until == nil || now.After(*until)) {
 				out = append(out, candidate{acc: a, p: p, d: s.drivers[p.Driver]})
 			}
 		}
@@ -493,7 +533,7 @@ var errNoAccount = errors.New("tidak ada akun AI yang bisa dipakai (belum ditamb
 
 // run menjalankan fn dengan akun yang tersedia, mulai dari prioritas
 // tertinggi. Akun lain hanya dicoba bila masalahnya milik akun itu (limit
-// habis, sesi tidak berlaku, dibatasi provider, fitur tidak didukung);
+// habis, sesi tidak berlaku, dibatasi provider, macet, gangguan sesaat, fitur tidak didukung);
 // kesalahan lain (mis. prompt ditolak) akan sama di akun lain, jadi tidak
 // diulang.
 func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) (*candidate, error) {
@@ -504,8 +544,10 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 	if len(cands) == 0 {
 		return nil, errNoAccount
 	}
+	s.slowLast(cands)
 	var reasons []string
-	for i := range cands {
+	first := len(cands)
+	for i := 0; i < len(cands); i++ {
 		c := &cands[i]
 		sess, err := s.session(c.acc, c.p, c.d)
 		if err == nil {
@@ -519,7 +561,10 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 			return c, nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			// err memuat langkah yang macet; ikut dikirim ke pemanggil supaya sebabnya terbaca tanpa membuka file log
+			logger.Warn("waktu habis di akun AI", zap.String("provider", c.p.Name), zap.String("account", c.acc.Name),
+				zap.String("kind", kind), zap.Error(err))
+			return nil, fmt.Errorf("%w: %v", ctx.Err(), err)
 		}
 		switch {
 		case errors.Is(err, ErrUsageLimit):
@@ -528,6 +573,16 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 		case errors.Is(err, ErrBlocked):
 			s.cool(c.acc, kind, blockedCooldown)
 		case errors.Is(err, ErrAuth), errors.Is(err, ErrUnsupported):
+		case errors.Is(err, ErrSlow):
+			s.markSlow(c.acc.ID)
+			otherProvidersFirst(cands[i+1:], c.p.ID)
+		case errors.Is(err, ErrTemporary):
+			s.markSlow(c.acc.ID)
+			otherProvidersFirst(cands[i+1:], c.p.ID)
+			// chat dicoba sekali lagi setelah semua akun mendapat giliran
+			if kind == kindText && i < first {
+				cands = append(cands, *c)
+			}
 		default:
 			return nil, err
 		}
@@ -536,6 +591,45 @@ func (s *Service) run(ctx context.Context, kind string, fn func(Session) error) 
 		reasons = append(reasons, c.p.Name+"/"+c.acc.Name+": "+err.Error())
 	}
 	return nil, errors.New(strings.Join(reasons, "; "))
+}
+
+// otherProvidersFirst mendahulukan akun provider lain: akun lain dari provider
+// yang baru macet biasanya ikut macet, sedangkan waktu user terbatas.
+func otherProvidersFirst(rest []candidate, providerID string) {
+	same := func(c candidate) int {
+		if c.p.ID == providerID {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(rest, func(a, b candidate) int { return same(a) - same(b) })
+}
+
+// markSlow mencatat akun yang baru saja macet.
+func (s *Service) markSlow(id string) { s.slow.Store(id, time.Now().Add(slowPenalty)) }
+
+// slowLast memindahkan akun yang baru saja macet ke urutan akhir; prioritas
+// user tetap berlaku di antara sisanya.
+func (s *Service) slowLast(cands []candidate) {
+	isSlow := func(c candidate) int {
+		if until, ok := s.slow.Load(c.acc.ID); ok && time.Now().Before(until.(time.Time)) {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(cands, func(a, b candidate) int { return isSlow(a) - isSlow(b) })
+}
+
+// attempt membatasi waktu satu percobaan. Yang melewati limit menjadi ErrSlow;
+// habisnya waktu ctx sendiri (seluruh permintaan) diteruskan apa adanya.
+func attempt(ctx context.Context, limit time.Duration, fn func(context.Context) error) error {
+	tryCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := fn(tryCtx)
+	if err != nil && ctx.Err() == nil && errors.Is(tryCtx.Err(), context.DeadlineExceeded) {
+		return classify(ErrSlow, err)
+	}
+	return err
 }
 
 func (s *Service) addUsage(id, column string) {
@@ -553,15 +647,26 @@ func (s *Service) addUsage(id, column string) {
 // CanChat melaporkan apakah user request ini punya akun yang bisa menjawab chat.
 func (s *Service) CanChat(ctx context.Context) bool { return s.HasUsable(ctx, kindText) }
 
+// HasAccount melaporkan apakah user request ini punya akun chat yang terhubung,
+// termasuk yang limitnya sedang habis.
+func (s *Service) HasAccount(ctx context.Context) bool {
+	if !s.Enabled() {
+		return false
+	}
+	c, err := s.connected(ctx, kindText, true)
+	return err == nil && len(c) > 0
+}
+
 // Chat menjawab percakapan dengan akun AI user yang tersedia. model berisi
 // nama provider dan akun yang menjawab.
 func (s *Service) Chat(ctx context.Context, messages []clients.ChatMessage) (text, model string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, chatTimeout)
 	defer cancel()
 	c, err := s.run(ctx, kindText, func(sess Session) error {
-		var err error
-		text, err = sess.Chat(ctx, messages)
-		return err
+		return attempt(ctx, chatAttemptTimeout, func(ctx context.Context) (err error) {
+			text, err = sess.Chat(ctx, messages)
+			return err
+		})
 	})
 	if err != nil {
 		return "", "", err
@@ -581,17 +686,18 @@ func (s *Service) GenerateImage(ctx context.Context, prompt, size string, inputs
 	defer cancel()
 	var img *clients.GeneratedImage
 	c, err := s.run(ctx, kindImage, func(sess Session) error {
-		var err error
-		if len(inputs) == 0 {
-			img, err = sess.Image(ctx, prompt, size)
+		return attempt(ctx, imageAttemptTimeout, func(ctx context.Context) (err error) {
+			if len(inputs) == 0 {
+				img, err = sess.Image(ctx, prompt, size)
+				return err
+			}
+			ed, ok := sess.(imageEditor)
+			if !ok {
+				return ErrUnsupported
+			}
+			img, err = ed.ImageWith(ctx, prompt, size, inputs)
 			return err
-		}
-		ed, ok := sess.(imageEditor)
-		if !ok {
-			return ErrUnsupported
-		}
-		img, err = ed.ImageWith(ctx, prompt, size, inputs)
-		return err
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -611,7 +717,7 @@ type ImageSource struct {
 
 type imageGenerator interface {
 	Generate(ctx context.Context, model, prompt, size string) (*clients.GeneratedImage, error)
-	Edit(ctx context.Context, model, prompt string, inputs []clients.InputImage) (*clients.GeneratedImage, error)
+	Edit(ctx context.Context, model, prompt, size string, inputs []clients.InputImage) (*clients.GeneratedImage, error)
 	ImageModels(ctx context.Context) ([]string, error)
 }
 
@@ -659,7 +765,7 @@ func (g *ImageSource) GenerateWith(ctx context.Context, model, prompt, size stri
 		return nil, fmt.Errorf("model gambar %s tidak dikenal", model)
 	}
 	if len(inputs) > 0 {
-		return g.next.Edit(ctx, model, prompt, inputs)
+		return g.next.Edit(ctx, model, prompt, size, inputs)
 	}
 	return g.next.Generate(ctx, model, prompt, size)
 }
@@ -831,7 +937,8 @@ func (s *Service) refreshAll(ctx context.Context) {
 	for i := range accs {
 		acc := &accs[i]
 		p, ok := byID[acc.ProviderID]
-		if !ok {
+		// API key tidak punya sesi yang perlu dijaga, dan Refresh-nya tidak membuktikan key masih berlaku
+		if !ok || p.Info.Auth == AuthAPIKey {
 			continue
 		}
 		// akun yang ditandai perlu login dicoba lagi dengan sesi baru: penolakan

@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -47,7 +50,14 @@ var (
 // Edit membuat satu gambar baru dari prompt dan gambar bahan lewat
 // POST /chat/completions 9Router (model gambar yang menerima gambar, mis.
 // Gemini). 9Router tidak punya /images/edits.
-func (c *ImageClient) Edit(ctx context.Context, model, prompt string, inputs []InputImage) (*GeneratedImage, error) {
+//
+// Chat tidak mengenal ukuran dan model Gemini meniru rasio gambar terakhir yang
+// dilampirkan, jadi size ("1080x1920") dikirim sebagai kanvas kosong.
+func (c *ImageClient) Edit(ctx context.Context, model, prompt, size string, inputs []InputImage) (*GeneratedImage, error) {
+	if canvas, ok := blankCanvas(size); ok {
+		prompt += canvasNote
+		inputs = append(slices.Clone(inputs), canvas)
+	}
 	parts := []map[string]any{{"type": "text", "text": prompt}}
 	for _, in := range inputs {
 		parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": in.DataURI()}})
@@ -144,6 +154,57 @@ func (c *ImageClient) Edit(ctx context.Context, model, prompt string, inputs []I
 	return img, nil
 }
 
+// EditUpload membuat satu gambar dari prompt dan gambar bahan lewat POST /images/edits (multipart) milik API
+// OpenAI. Dipakai saat API-nya dipanggil langsung; lewat 9Router pakai Edit.
+func (c *ImageClient) EditUpload(ctx context.Context, model, prompt, size string, inputs []InputImage) (*GeneratedImage, error) {
+	base, err := routerBase(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key, err := routerKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	body, contentType, err := editForm(model, prompt, size, inputs)
+	if err != nil {
+		return nil, err
+	}
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/images/edits", body)
+	if err != nil {
+		return nil, err
+	}
+	hr.Header.Set("Content-Type", contentType)
+	hr.Header.Set("Authorization", "Bearer "+key)
+	return c.sendImages(ctx, hr)
+}
+
+func editForm(model, prompt, size string, inputs []InputImage) (io.Reader, string, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	fields := map[string]string{"model": model, "prompt": prompt, "n": "1"}
+	if size != "" {
+		fields["size"] = size
+	}
+	for name, value := range fields {
+		if err := w.WriteField(name, value); err != nil {
+			return nil, "", err
+		}
+	}
+	for i, in := range inputs {
+		h := textproto.MIMEHeader{}
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="image[]"; filename="image%d.%s"`, i, strings.TrimPrefix(in.MIME, "image/")))
+		h.Set("Content-Type", in.MIME) // OpenAI menolak application/octet-stream
+		part, err := w.CreatePart(h)
+		if err != nil {
+			return nil, "", err
+		}
+		if _, err := part.Write(in.Data); err != nil {
+			return nil, "", err
+		}
+	}
+	return &buf, w.FormDataContentType(), w.Close()
+}
+
 func decodeDataURI(uri string) ([]byte, error) {
 	i := strings.Index(uri, ";base64,")
 	if i < 0 {
@@ -165,10 +226,10 @@ func clipText(s string, n int) string {
 }
 
 // GenerateWith membuat gambar: dengan gambar bahan lewat Edit, tanpa bahan
-// lewat Generate. size hanya dipakai Generate (chat tidak mengenal ukuran).
+// lewat Generate.
 func (c *ImageClient) GenerateWith(ctx context.Context, model, prompt, size string, inputs []InputImage) (*GeneratedImage, error) {
 	if len(inputs) > 0 {
-		return c.Edit(ctx, model, prompt, inputs)
+		return c.Edit(ctx, model, prompt, size, inputs)
 	}
 	return c.Generate(ctx, model, prompt, size)
 }

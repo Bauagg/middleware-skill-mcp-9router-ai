@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Kode kesalahan Gemini di dalam respons (bukan status HTTP).
@@ -35,6 +36,9 @@ type Reply struct {
 	Media []string
 	// rich: bagian lampiran mentah, untuk dicatat bila hasil yang diminta tidak ditemukan
 	rich any
+
+	// Stalled: sambungannya macet sebelum jawabannya lengkap (lihat GenerateImage)
+	Stalled bool
 
 	// pengenal percakapan, dibutuhkan untuk mengambil gambar ukuran penuh
 	cid, rid, rcid string
@@ -66,9 +70,40 @@ func (s *Session) Generate(ctx context.Context, prompt string) (*Reply, error) {
 	return s.GenerateWith(ctx, prompt, nil)
 }
 
+// GenerateText seperti Generate untuk jawaban teks: selesai begitu Gemini
+// menandai teksnya lengkap. Gemini kadang tidak pernah menutup sambungannya,
+// sehingga jawaban yang sudah lengkap ikut tertahan sampai batas waktu.
+func (s *Session) GenerateText(ctx context.Context, prompt string) (*Reply, error) {
+	return s.start(ctx, prompt, nil, answered)
+}
+
 // GenerateWith seperti Generate, dengan lampiran file (mis. foto produk yang
 // harus dipakai apa adanya di gambar yang dibuat).
 func (s *Session) GenerateWith(ctx context.Context, prompt string, files []File) (*Reply, error) {
+	return s.start(ctx, prompt, files, nil)
+}
+
+// imageStreamTimeout: Gemini kadang hanya mengirim pembuka jawaban lalu diam, padahal gambarnya tetap dibuat.
+// Lewat batas ini sambungannya dilepas dan gambarnya diambil dari percakapannya.
+const imageStreamTimeout = 80 * time.Second
+
+// GenerateImage seperti GenerateWith untuk gambar: selesai begitu jawabannya
+// lengkap dan gambarnya sudah ada, walau sambungannya masih dibiarkan terbuka.
+// Bila sambungannya macet setelah percakapannya terbentuk, hasilnya Stalled:
+// ambil gambarnya lewat LatestReply.
+func (s *Session) GenerateImage(ctx context.Context, prompt string, files []File) (*Reply, error) {
+	streamCtx, cancel := context.WithTimeout(ctx, imageStreamTimeout)
+	defer cancel()
+	r, err := s.start(streamCtx, prompt, files, pictured)
+	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && r != nil {
+		r.Stalled = true
+		return r, nil
+	}
+	return r, err
+}
+
+// start mengirim prompt; done (boleh nil) memutuskan kapan respons sudah cukup.
+func (s *Session) start(ctx context.Context, prompt string, files []File, done func(body []byte) bool) (*Reply, error) {
 	if !s.Ready() {
 		if err := s.Init(ctx); err != nil {
 			return nil, err
@@ -78,7 +113,7 @@ func (s *Session) GenerateWith(ctx context.Context, prompt string, files []File)
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.generate(ctx, prompt, attached)
+	r, err := s.generate(ctx, prompt, attached, done)
 	if !errors.Is(err, ErrAuth) {
 		return r, err
 	}
@@ -87,10 +122,10 @@ func (s *Session) GenerateWith(ctx context.Context, prompt string, files []File)
 	if err := s.Init(ctx); err != nil {
 		return nil, err
 	}
-	return s.generate(ctx, prompt, attached)
+	return s.generate(ctx, prompt, attached, done)
 }
 
-func (s *Session) generate(ctx context.Context, prompt string, attached []any) (*Reply, error) {
+func (s *Session) generate(ctx context.Context, prompt string, attached []any, done func([]byte) bool) (*Reply, error) {
 	q, token := s.rpcParams()
 	s.mu.Lock()
 	lang := s.lang
@@ -147,11 +182,77 @@ func (s *Session) generate(ctx context.Context, prompt string, attached []any) (
 		}
 		return nil, err
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes))
+	body, err := readStream(io.LimitReader(resp.Body, maxReplyBytes), done)
 	if err != nil {
-		return nil, fmt.Errorf("baca jawaban Gemini: %w", err)
+		return partialReply(body, fmt.Errorf("baca jawaban Gemini (%d byte diterima): %w", len(body), err))
 	}
 	return parseReply(string(body))
+}
+
+// partialReply membaca jawaban yang terpotong: kode kesalahan Gemini (mis. limit) didahulukan dari cause, dan
+// jawaban yang percakapannya sudah terbentuk ikut dikembalikan bersama cause.
+func partialReply(body []byte, cause error) (*Reply, error) {
+	r, err := parseReply(string(body))
+	if err != nil {
+		return nil, err
+	}
+	if r.cid == "" {
+		return nil, cause
+	}
+	return r, cause
+}
+
+// reStreamEnd: envelope "e" menutup setiap respons. Di dalam teks jawaban tanda
+// kutipnya selalu di-escape, jadi tidak tertukar.
+var reStreamEnd = regexp.MustCompile(`\["e",\d+,[^\[\]"]*\]\]\s*$`)
+
+// lastCandidate adalah keadaan terbaru jawaban di respons yang baru terbaca
+// sebagian; complete berarti Gemini sudah menandainya lengkap (status 2).
+func lastCandidate(body []byte) (c any, complete bool) {
+	envs := frames(string(body))
+	for i := len(envs) - 1; i >= 0; i-- {
+		if c := at(innerJSON(str(envs[i], 2)), 4, 0); c != nil {
+			status, _ := at(c, 8, 0).(float64)
+			return c, status == 2
+		}
+	}
+	return nil, false
+}
+
+// answered melaporkan apakah teks jawabannya sudah lengkap.
+func answered(body []byte) bool {
+	c, complete := lastCandidate(body)
+	return complete && str(c, 1, 0) != ""
+}
+
+// pictured melaporkan apakah jawabannya sudah lengkap dan berisi gambar.
+// Jawaban lengkap tanpa gambar tetap ditunggu: gambarnya bisa menyusul.
+func pictured(body []byte) bool {
+	c, complete := lastCandidate(body)
+	if !complete {
+		return false
+	}
+	var r Reply
+	fillCandidate(&r, c)
+	return len(r.Images) > 0
+}
+
+// readStream membaca respons sampai envelope penutup, sampai done (boleh nil)
+// menyatakan cukup, atau sampai sambungannya ditutup.
+func readStream(r io.Reader, done func([]byte) bool) ([]byte, error) {
+	var body []byte
+	chunk := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(chunk)
+		body = append(body, chunk[:n]...)
+		if errors.Is(err, io.EOF) || reStreamEnd.Match(body[max(0, len(body)-200):]) ||
+			n > 0 && done != nil && done(body) {
+			return body, nil
+		}
+		if err != nil {
+			return body, err
+		}
+	}
 }
 
 func (s *Session) resetToken() {
@@ -259,11 +360,12 @@ func replyError(code int) error {
 	case codeIPBlocked:
 		return ErrBlocked
 	case codeTemporary:
-		return fmt.Errorf("Gemini sedang error sementara (%d), coba lagi", code)
+		return fmt.Errorf("%w (%d)", ErrTemporary, code)
 	case codeModelMismatch, codeModelInvalid:
 		return fmt.Errorf("format request ditolak Gemini (%d): protokol mungkin berubah", code)
 	default:
-		return fmt.Errorf("Gemini menjawab kode error %d", code)
+		// kode lain di atas 1000 (mis. 1095) menurut Google "masalah tak terduga, coba lagi"
+		return fmt.Errorf("%w (%d)", ErrTemporary, code)
 	}
 }
 
