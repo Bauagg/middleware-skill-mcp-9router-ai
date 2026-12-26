@@ -79,3 +79,34 @@ func TestIsGlitch(t *testing.T) {
 		})
 	}
 }
+
+func TestImageSettled(t *testing.T) {
+	poll := func(replies ...gw.Reply) int {
+		done := imageSettled()
+		for i := range replies {
+			if done(&replies[i]) {
+				return i + 1
+			}
+		}
+		return 0
+	}
+	text := func(s string) gw.Reply { return gw.Reply{Text: s} }
+	picture := gw.Reply{Text: "Ini gambarnya", Images: []gw.GeneratedImage{{URL: "x"}}}
+	cases := []struct {
+		name    string
+		replies []gw.Reply
+		want    int // putaran selesai; 0 = masih ditunggu
+	}{
+		{"gambar langsung ada", []gw.Reply{picture}, 1},
+		{"teks pengantar lalu gambar", []gw.Reply{text("Sedang dibuat"), text("Sedang dibuat"), picture}, 3},
+		{"alat gambar tidak aktif", []gw.Reply{text(""), text("Maaf, alat gambar saat ini tidak aktif.")}, 2},
+		{"teks yang menetap", []gw.Reply{text("a"), text("a"), text("a"), text("a"), text("a")}, 5},
+		{"teks masih berubah", []gw.Reply{text("a"), text("ab"), text("abc"), text("abcd"), text("abcde")}, 0},
+		{"belum ada jawaban", []gw.Reply{text(""), text(""), text(""), text(""), text(""), text("")}, 0},
+	}
+	for _, c := range cases {
+		if got := poll(c.replies...); got != c.want {
+			t.Errorf("%s: selesai di putaran %d, seharusnya %d", c.name, got, c.want)
+		}
+	}
+}
