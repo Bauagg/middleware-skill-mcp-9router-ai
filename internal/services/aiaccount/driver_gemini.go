@@ -132,6 +132,11 @@ func (g *geminiSession) ImageWith(ctx context.Context, prompt, _ string, inputs 
 	if err != nil {
 		return nil, geminiErr(err)
 	}
+	if r.Stalled && r.Pending() {
+		if r, err = g.awaitReply(ctx, r, func(latest *gw.Reply) bool { return len(latest.Images) > 0 }); err != nil {
+			return nil, fmt.Errorf("sambungan Gemini macet dan gambarnya belum ada di percakapannya: %w", geminiErr(err))
+		}
+	}
 	if len(r.Images) == 0 {
 		return nil, noImageError(r.Text)
 	}

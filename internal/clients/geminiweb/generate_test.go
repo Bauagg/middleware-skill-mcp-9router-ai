@@ -79,3 +79,22 @@ func TestPictured(t *testing.T) {
 		t.Errorf("jawaban %+v, %v", r, err)
 	}
 }
+
+func TestPartialReply(t *testing.T) {
+	cause := errors.New("sambungan macet")
+	env := func(e ...any) []byte {
+		b, _ := json.Marshal([]any{e})
+		return append([]byte("9\n"), b...)
+	}
+	opening := env("wrb.fr", nil, `[null,["c_1","r_1"]]`)
+	if r, err := partialReply(opening, cause); !errors.Is(err, cause) || r == nil || !r.Pending() {
+		t.Errorf("percakapan yang sudah terbentuk: %+v, %v", r, err)
+	}
+	if r, err := partialReply([]byte(")]}'\n"), cause); !errors.Is(err, cause) || r != nil {
+		t.Errorf("belum ada percakapan: %+v, %v", r, err)
+	}
+	limit := env("wrb.fr", nil, nil, nil, nil, []any{8, nil, []any{[]any{nil, []any{codeUsageLimit}}}})
+	if _, err := partialReply(limit, cause); !errors.Is(err, ErrUsageLimit) {
+		t.Errorf("kode limit seharusnya terbaca, dapat %v", err)
+	}
+}
