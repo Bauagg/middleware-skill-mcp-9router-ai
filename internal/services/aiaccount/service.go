@@ -62,6 +62,9 @@ const (
 	// biasanya menjawab dalam 10 sampai 50 detik, tetapi kadang sambungannya
 	// terbuka terus tanpa jawaban
 	chatAttemptTimeout = 80 * time.Second
+	// batas satu akun membuat gambar: akun yang diam selama ini jarang pulih,
+	// jadi sisa waktunya untuk akun berikutnya
+	imageAttemptTimeout = 5 * time.Minute
 	// batas waktu cek akun dan perbarui sesi
 	checkTimeout = 30 * time.Second
 )
@@ -683,17 +686,18 @@ func (s *Service) GenerateImage(ctx context.Context, prompt, size string, inputs
 	defer cancel()
 	var img *clients.GeneratedImage
 	c, err := s.run(ctx, kindImage, func(sess Session) error {
-		var err error
-		if len(inputs) == 0 {
-			img, err = sess.Image(ctx, prompt, size)
+		return attempt(ctx, imageAttemptTimeout, func(ctx context.Context) (err error) {
+			if len(inputs) == 0 {
+				img, err = sess.Image(ctx, prompt, size)
+				return err
+			}
+			ed, ok := sess.(imageEditor)
+			if !ok {
+				return ErrUnsupported
+			}
+			img, err = ed.ImageWith(ctx, prompt, size, inputs)
 			return err
-		}
-		ed, ok := sess.(imageEditor)
-		if !ok {
-			return ErrUnsupported
-		}
-		img, err = ed.ImageWith(ctx, prompt, size, inputs)
-		return err
+		})
 	})
 	if err != nil {
 		return nil, err

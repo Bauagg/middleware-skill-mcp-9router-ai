@@ -48,7 +48,7 @@ var reLimit = regexp.MustCompile(`(?i)limit|quota|try again (later|in|after)|rea
 
 // Jawaban Gemini saat akun ini sedang tidak diberi alat gambar, padahal limitnya
 // belum tentu habis: akun lain bisa saja punya.
-var reNoImageTool = regexp.MustCompile(`(?i)image generation (tool|feature|capability)?\s*(is|are)?\s*(not|n't|isn't) available|tool isn't available|unable to generate (that|this|the) image right now|(alat|fitur) pembuat(an)? gambar.{0,20}tidak tersedia`)
+var reNoImageTool = regexp.MustCompile(`(?i)image generation (tool|feature|capability)?\s*(is|are)?\s*(not|n't|isn't) available|tool isn't available|unable to generate (that|this|the) image right now|(alat|fitur) (pembuat(an)? )?gambar.{0,30}(tidak|belum) (tersedia|aktif)`)
 
 // Jawaban Gemini yang berarti error sementara (bukan penolakan).
 var reGlitch = regexp.MustCompile(`(?i)encountered an error|something went wrong|terjadi (kesalahan|error)`)
@@ -154,11 +154,32 @@ func (g *geminiSession) askImage(ctx context.Context, prompt string, files []gw.
 		return nil, geminiErr(err)
 	}
 	if r.Stalled && r.Pending() {
-		if r, err = g.awaitReply(ctx, r, func(latest *gw.Reply) bool { return len(latest.Images) > 0 }); err != nil {
+		if r, err = g.awaitReply(ctx, r, imageSettled()); err != nil {
 			return nil, fmt.Errorf("sambungan Gemini macet dan gambarnya belum ada di percakapannya: %w", geminiErr(err))
 		}
 	}
 	return r, nil
+}
+
+// textOnlyPolls: berapa kali berturut-turut percakapannya berisi teks yang sama tanpa gambar sebelum teks itu
+// dianggap jawaban akhir (sekitar satu menit). Teks pengantar bisa muncul lebih dulu daripada gambarnya.
+const textOnlyPolls = 5
+
+// imageSettled memutuskan kapan percakapan gambar selesai dibaca: gambarnya ada, Gemini bilang alat gambarnya tidak
+// tersedia, atau jawabannya tetap teks saja. Tanpa ini penolakan berupa teks ditunggu sampai batas waktu habis.
+func imageSettled() func(*gw.Reply) bool {
+	text, same := "", 0
+	return func(latest *gw.Reply) bool {
+		if len(latest.Images) > 0 || reNoImageTool.MatchString(latest.Text) {
+			return true
+		}
+		if latest.Text == "" || latest.Text != text {
+			text, same = latest.Text, 1
+			return false
+		}
+		same++
+		return same >= textOnlyPolls
+	}
 }
 
 // isGlitch menandai jawaban tanpa gambar yang hanya berisi error sementara, bukan limit atau penolakan.
