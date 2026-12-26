@@ -128,14 +128,14 @@ func (g *geminiSession) ImageWith(ctx context.Context, prompt, _ string, inputs 
 	if len(files) > 0 {
 		instruction = "Generate an image using the attached images as instructed: "
 	}
-	r, err := g.s.GenerateImage(ctx, instruction+prompt, files)
-	if err != nil {
-		return nil, geminiErr(err)
+	r, err := g.askImage(ctx, instruction+prompt, files)
+	if err == nil && isGlitch(r) {
+		// error sesaat biasanya hilang bila diminta sekali lagi, seperti saran Gemini sendiri
+		logger.Warn("Gemini error sementara saat membuat gambar, dicoba sekali lagi", zap.String("jawaban", clip(r.Text, 200)))
+		r, err = g.askImage(ctx, instruction+prompt, files)
 	}
-	if r.Stalled && r.Pending() {
-		if r, err = g.awaitReply(ctx, r, func(latest *gw.Reply) bool { return len(latest.Images) > 0 }); err != nil {
-			return nil, fmt.Errorf("sambungan Gemini macet dan gambarnya belum ada di percakapannya: %w", geminiErr(err))
-		}
+	if err != nil {
+		return nil, err
 	}
 	if len(r.Images) == 0 {
 		return nil, noImageError(r.Text)
@@ -145,6 +145,25 @@ func (g *geminiSession) ImageWith(ctx context.Context, prompt, _ string, inputs 
 		return nil, geminiErr(err)
 	}
 	return &clients.GeneratedImage{Data: data, MIME: http.DetectContentType(data)}, nil
+}
+
+// askImage meminta gambar sekali; bila sambungannya macet, hasilnya diambil dari percakapannya.
+func (g *geminiSession) askImage(ctx context.Context, prompt string, files []gw.File) (*gw.Reply, error) {
+	r, err := g.s.GenerateImage(ctx, prompt, files)
+	if err != nil {
+		return nil, geminiErr(err)
+	}
+	if r.Stalled && r.Pending() {
+		if r, err = g.awaitReply(ctx, r, func(latest *gw.Reply) bool { return len(latest.Images) > 0 }); err != nil {
+			return nil, fmt.Errorf("sambungan Gemini macet dan gambarnya belum ada di percakapannya: %w", geminiErr(err))
+		}
+	}
+	return r, nil
+}
+
+// isGlitch menandai jawaban tanpa gambar yang hanya berisi error sementara, bukan limit atau penolakan.
+func isGlitch(r *gw.Reply) bool {
+	return len(r.Images) == 0 && reGlitch.MatchString(r.Text) && !reLimit.MatchString(r.Text) && !reNoImageTool.MatchString(r.Text)
 }
 
 // noImageError menerjemahkan jawaban teks Gemini atas permintaan gambar.
