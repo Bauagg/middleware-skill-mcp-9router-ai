@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -247,15 +248,20 @@ func (g *geminiSession) awaitVideo(ctx context.Context, r *gw.Reply) (*gw.Reply,
 	return g.awaitReply(ctx, r, func(latest *gw.Reply) bool { return len(latest.Videos) > 0 })
 }
 
-// awaitReply membaca ulang percakapan sampai ready terpenuhi, atau Gemini menjawab limit habis.
+// awaitReply membaca ulang percakapan sampai ready terpenuhi, atau Gemini menjawab limit habis. Bila waktunya habis,
+// error-nya memuat isi terakhir percakapan: tanpa itu "tidak terbaca" dan "Gemini diam" tidak bisa dibedakan.
 func (g *geminiSession) awaitReply(ctx context.Context, r *gw.Reply, ready func(*gw.Reply) bool) (*gw.Reply, error) {
+	last := "belum sempat dibaca"
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("%w (%s)", ctx.Err(), last)
 		case <-time.After(videoPoll):
 		}
 		latest, err := g.s.LatestReply(ctx, r)
+		if ctx.Err() == nil {
+			last = describePoll(latest, err)
+		}
 		if err != nil {
 			if errors.Is(err, gw.ErrAuth) || errors.Is(err, gw.ErrBlocked) {
 				return nil, err
@@ -269,6 +275,23 @@ func (g *geminiSession) awaitReply(ctx context.Context, r *gw.Reply, ready func(
 			return latest, nil
 		}
 	}
+}
+
+// describePoll meringkas satu kali baca percakapan untuk pesan error.
+func describePoll(latest *gw.Reply, err error) string {
+	switch {
+	case err != nil:
+		// alamatnya memuat pengenal sesi Google, jadi hanya sebabnya yang ditulis
+		if u := (*url.Error)(nil); errors.As(err, &u) {
+			err = u.Err
+		}
+		return "percakapan gagal dibaca: " + clip(err.Error(), 200)
+	case latest == nil:
+		return "percakapan belum berisi jawaban"
+	case latest.Text == "":
+		return "jawaban di percakapan masih kosong"
+	}
+	return "jawaban di percakapan: " + clip(latest.Text, 200)
 }
 
 // Music membuat satu musik instrumental (Lyria). Hasilnya file audio, atau video MP4 bila Gemini memberi musiknya
