@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Kode kesalahan Gemini di dalam respons (bukan status HTTP).
@@ -35,6 +36,9 @@ type Reply struct {
 	Media []string
 	// rich: bagian lampiran mentah, untuk dicatat bila hasil yang diminta tidak ditemukan
 	rich any
+
+	// Stalled: sambungannya macet sebelum jawabannya lengkap (lihat GenerateImage)
+	Stalled bool
 
 	// pengenal percakapan, dibutuhkan untuk mengambil gambar ukuran penuh
 	cid, rid, rcid string
@@ -79,10 +83,23 @@ func (s *Session) GenerateWith(ctx context.Context, prompt string, files []File)
 	return s.start(ctx, prompt, files, nil)
 }
 
+// imageStreamTimeout: Gemini kadang hanya mengirim pembuka jawaban lalu diam, padahal gambarnya tetap dibuat.
+// Lewat batas ini sambungannya dilepas dan gambarnya diambil dari percakapannya.
+const imageStreamTimeout = 80 * time.Second
+
 // GenerateImage seperti GenerateWith untuk gambar: selesai begitu jawabannya
 // lengkap dan gambarnya sudah ada, walau sambungannya masih dibiarkan terbuka.
+// Bila sambungannya macet setelah percakapannya terbentuk, hasilnya Stalled:
+// ambil gambarnya lewat LatestReply.
 func (s *Session) GenerateImage(ctx context.Context, prompt string, files []File) (*Reply, error) {
-	return s.start(ctx, prompt, files, pictured)
+	streamCtx, cancel := context.WithTimeout(ctx, imageStreamTimeout)
+	defer cancel()
+	r, err := s.start(streamCtx, prompt, files, pictured)
+	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && r != nil {
+		r.Stalled = true
+		return r, nil
+	}
+	return r, err
 }
 
 // start mengirim prompt; done (boleh nil) memutuskan kapan respons sudah cukup.
@@ -167,9 +184,22 @@ func (s *Session) generate(ctx context.Context, prompt string, attached []any, d
 	}
 	body, err := readStream(io.LimitReader(resp.Body, maxReplyBytes), done)
 	if err != nil {
-		return nil, fmt.Errorf("baca jawaban Gemini (%d byte diterima): %w", len(body), err)
+		return partialReply(body, fmt.Errorf("baca jawaban Gemini (%d byte diterima): %w", len(body), err))
 	}
 	return parseReply(string(body))
+}
+
+// partialReply membaca jawaban yang terpotong: kode kesalahan Gemini (mis. limit) didahulukan dari cause, dan
+// jawaban yang percakapannya sudah terbentuk ikut dikembalikan bersama cause.
+func partialReply(body []byte, cause error) (*Reply, error) {
+	r, err := parseReply(string(body))
+	if err != nil {
+		return nil, err
+	}
+	if r.cid == "" {
+		return nil, cause
+	}
+	return r, cause
 }
 
 // reStreamEnd: envelope "e" menutup setiap respons. Di dalam teks jawaban tanda
