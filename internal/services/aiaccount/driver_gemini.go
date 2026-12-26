@@ -128,7 +128,7 @@ func (g *geminiSession) ImageWith(ctx context.Context, prompt, _ string, inputs 
 	if len(files) > 0 {
 		instruction = "Generate an image using the attached images as instructed: "
 	}
-	r, err := g.s.GenerateWith(ctx, instruction+prompt, files)
+	r, err := g.s.GenerateImage(ctx, instruction+prompt, files)
 	if err != nil {
 		return nil, geminiErr(err)
 	}

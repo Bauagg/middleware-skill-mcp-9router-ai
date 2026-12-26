@@ -79,6 +79,12 @@ func (s *Session) GenerateWith(ctx context.Context, prompt string, files []File)
 	return s.start(ctx, prompt, files, nil)
 }
 
+// GenerateImage seperti GenerateWith untuk gambar: selesai begitu jawabannya
+// lengkap dan gambarnya sudah ada, walau sambungannya masih dibiarkan terbuka.
+func (s *Session) GenerateImage(ctx context.Context, prompt string, files []File) (*Reply, error) {
+	return s.start(ctx, prompt, files, pictured)
+}
+
 // start mengirim prompt; done (boleh nil) memutuskan kapan respons sudah cukup.
 func (s *Session) start(ctx context.Context, prompt string, files []File, done func(body []byte) bool) (*Reply, error) {
 	if !s.Ready() {
@@ -170,16 +176,35 @@ func (s *Session) generate(ctx context.Context, prompt string, attached []any, d
 // kutipnya selalu di-escape, jadi tidak tertukar.
 var reStreamEnd = regexp.MustCompile(`\["e",\d+,[^\[\]"]*\]\]\s*$`)
 
-// answered melaporkan apakah teks kandidat terakhir sudah lengkap (status 2).
-func answered(body []byte) bool {
+// lastCandidate adalah keadaan terbaru jawaban di respons yang baru terbaca
+// sebagian; complete berarti Gemini sudah menandainya lengkap (status 2).
+func lastCandidate(body []byte) (c any, complete bool) {
 	envs := frames(string(body))
 	for i := len(envs) - 1; i >= 0; i-- {
 		if c := at(innerJSON(str(envs[i], 2)), 4, 0); c != nil {
 			status, _ := at(c, 8, 0).(float64)
-			return status == 2 && str(c, 1, 0) != ""
+			return c, status == 2
 		}
 	}
-	return false
+	return nil, false
+}
+
+// answered melaporkan apakah teks jawabannya sudah lengkap.
+func answered(body []byte) bool {
+	c, complete := lastCandidate(body)
+	return complete && str(c, 1, 0) != ""
+}
+
+// pictured melaporkan apakah jawabannya sudah lengkap dan berisi gambar.
+// Jawaban lengkap tanpa gambar tetap ditunggu: gambarnya bisa menyusul.
+func pictured(body []byte) bool {
+	c, complete := lastCandidate(body)
+	if !complete {
+		return false
+	}
+	var r Reply
+	fillCandidate(&r, c)
+	return len(r.Images) > 0
 }
 
 // readStream membaca respons sampai envelope penutup, sampai done (boleh nil)
