@@ -139,7 +139,7 @@ Alamat, key, dan model 9Router **tidak** diatur di `.env`. Setiap user mengirim 
 | Variabel | Bawaan | Keterangan |
 |---|---|---|
 | `IMAGE_SIZE` | `1024x1024` | Ukuran gambar |
-| `IMAGE_TIMEOUT` | `3m` | Batas waktu membuat satu gambar |
+| `IMAGE_TIMEOUT` | `10m` | Batas waktu membuat satu gambar |
 | `IMAGE_PATH` | `images` | Folder penyimpanan (dibuat otomatis; di Docker `/app/images`) |
 
 ## Docker (hanya dipakai `docker-compose.yml`)

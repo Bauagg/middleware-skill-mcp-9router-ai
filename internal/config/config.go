@@ -579,11 +579,11 @@ func loadImageConfig() (ImageConfig, error) {
 	}
 
 	var err error
-	if c.Timeout, err = getEnvDuration("IMAGE_TIMEOUT", 3*time.Minute); err != nil {
+	if c.Timeout, err = getEnvDuration("IMAGE_TIMEOUT", 10*time.Minute); err != nil {
 		return c, err
 	}
 	if c.Timeout <= 0 {
-		c.Timeout = 3 * time.Minute
+		c.Timeout = 10 * time.Minute
 	}
 	return c, nil
 }

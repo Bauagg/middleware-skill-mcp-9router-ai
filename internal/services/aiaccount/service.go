@@ -53,9 +53,9 @@ const (
 	// macet di semua akun sekaligus, dan menjeda semuanya membuat chat gagal
 	slowPenalty = 5 * time.Minute
 	// batas waktu satu jawaban chat, satu gambar (generate + unduh), dan satu
-	// video (Veo bisa diam beberapa menit)
+	// video. Gambar dan video boleh lama: Gemini bisa diam beberapa menit
 	chatTimeout  = 3 * time.Minute
-	imageTimeout = 3 * time.Minute
+	imageTimeout = 10 * time.Minute
 	videoTimeout = 10 * time.Minute
 	musicTimeout = 5 * time.Minute
 	// batas satu akun menjawab chat sebelum akun berikutnya dicoba: Gemini
