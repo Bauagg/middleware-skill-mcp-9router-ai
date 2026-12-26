@@ -2,6 +2,7 @@ package aiaccount
 
 import (
 	"errors"
+	"net/url"
 	"testing"
 
 	"github.com/Bauagg/middleware-skill-ai/internal/clients"
@@ -107,6 +108,25 @@ func TestImageSettled(t *testing.T) {
 	for _, c := range cases {
 		if got := poll(c.replies...); got != c.want {
 			t.Errorf("%s: selesai di putaran %d, seharusnya %d", c.name, got, c.want)
+		}
+	}
+}
+
+func TestDescribePoll(t *testing.T) {
+	cases := []struct {
+		latest *gw.Reply
+		err    error
+		want   string
+	}{
+		{nil, errors.New("status 400"), "percakapan gagal dibaca: status 400"},
+		{nil, &url.Error{Op: "Post", URL: "https://x?f.sid=rahasia", Err: errors.New("terputus")}, "percakapan gagal dibaca: terputus"},
+		{nil, nil, "percakapan belum berisi jawaban"},
+		{&gw.Reply{}, nil, "jawaban di percakapan masih kosong"},
+		{&gw.Reply{Text: "Maaf"}, nil, "jawaban di percakapan: Maaf"},
+	}
+	for _, c := range cases {
+		if got := describePoll(c.latest, c.err); got != c.want {
+			t.Errorf("describePoll = %q, seharusnya %q", got, c.want)
 		}
 	}
 }
