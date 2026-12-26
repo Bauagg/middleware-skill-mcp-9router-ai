@@ -280,7 +280,6 @@ func newImageGen(cfg *config.Config, db *gorm.DB, r *gin.Engine, api *gin.Router
 	svc := imagegen.NewService(source, repo, imagegen.Options{
 		Size:    cfg.Image.Size,
 		BaseURL: cfg.App.BaseURL,
-		Timeout: cfg.Image.Timeout,
 	})
 	imagegen.RegisterRoutes(r, api, imagegen.NewController(svc))
 	return svc

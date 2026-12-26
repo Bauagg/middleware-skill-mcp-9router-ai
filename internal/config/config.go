@@ -196,9 +196,8 @@ type MCPConfig struct {
 
 // ImageConfig berisi pengaturan pembuat gambar lewat chat (tool generate_image).
 type ImageConfig struct {
-	Size    string        // IMAGE_SIZE: ukuran bawaan, mis. 1024x1024
-	Path    string        // IMAGE_PATH: folder penyimpanan gambar
-	Timeout time.Duration // IMAGE_TIMEOUT: batas waktu membuat satu gambar
+	Size string // IMAGE_SIZE: ukuran bawaan, mis. 1024x1024
+	Path string // IMAGE_PATH: folder penyimpanan gambar
 }
 
 // WebSearchConfig berisi pengaturan pencarian web lewat SearXNG (tool web_search).
@@ -243,10 +242,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	image, err := loadImageConfig()
-	if err != nil {
-		return nil, err
-	}
+	image := loadImageConfig()
 
 	webSearch := WebSearchConfig{URL: strings.TrimSpace(getEnv("WEB_SEARCH_URL", ""))}
 	if webSearch.MaxResults, err = getEnvInt("WEB_SEARCH_MAX_RESULTS", 8); err != nil {
@@ -572,20 +568,11 @@ func loadMCPConfig() (MCPConfig, error) {
 }
 
 // Model gambar tidak diatur di sini: diambil dari akun 9Router user.
-func loadImageConfig() (ImageConfig, error) {
-	c := ImageConfig{
+func loadImageConfig() ImageConfig {
+	return ImageConfig{
 		Size: strings.TrimSpace(getEnv("IMAGE_SIZE", "1024x1024")),
 		Path: strings.TrimSpace(getEnv("IMAGE_PATH", "images")),
 	}
-
-	var err error
-	if c.Timeout, err = getEnvDuration("IMAGE_TIMEOUT", 3*time.Minute); err != nil {
-		return c, err
-	}
-	if c.Timeout <= 0 {
-		c.Timeout = 3 * time.Minute
-	}
-	return c, nil
 }
 
 // DSN menyusun connection string PostgreSQL untuk GORM.

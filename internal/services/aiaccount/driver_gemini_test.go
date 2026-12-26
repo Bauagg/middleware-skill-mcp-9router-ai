@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Bauagg/middleware-skill-ai/internal/clients"
+	gw "github.com/Bauagg/middleware-skill-ai/internal/clients/geminiweb"
 )
 
 func TestChatPlain(t *testing.T) {
@@ -56,6 +57,24 @@ func TestNoImageError(t *testing.T) {
 				if errors.Is(err, kind) != (kind == tc.want) {
 					t.Errorf("%v: Is(%v) = %v", err, kind, !(kind == tc.want))
 				}
+			}
+		})
+	}
+}
+
+func TestIsGlitch(t *testing.T) {
+	cases := map[string]struct {
+		reply gw.Reply
+		want  bool
+	}{
+		"error sementara":     {gw.Reply{Text: "I encountered an error doing what you asked. Could you try again?"}, true},
+		"penolakan":           {gw.Reply{Text: "Saya tidak bisa membuat gambar orang itu."}, false},
+		"alat tidak tersedia": {gw.Reply{Text: "Something went wrong: image generation tool isn't available"}, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := isGlitch(&tc.reply); got != tc.want {
+				t.Fatalf("isGlitch = %v, seharusnya %v", got, tc.want)
 			}
 		})
 	}
