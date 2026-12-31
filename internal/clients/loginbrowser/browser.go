@@ -19,32 +19,41 @@ import (
 	"github.com/coder/websocket"
 )
 
-// Container browser login (docker/login-browser). Di Docker, middleware
-// menjangkaunya lewat nama service; saat middleware dijalankan di luar Docker
-// (go run di laptop), port-nya dibuka di 127.0.0.1.
+// Port di dalam container browser login (docker/login-browser).
 const (
-	browserHost = "login-browser"
-	cdpPort     = 9333 // DevTools
-	vncPort     = 6090 // websockify untuk noVNC
+	sharedHost = "login-browser" // nama service browser bersama (mode lama, satu layar)
+	cdpPort    = 9333            // DevTools
+	vncPort    = 6090            // websockify untuk noVNC
 )
 
 // ErrBrowserDown berarti container browser login tidak berjalan.
 var ErrBrowserDown = errors.New("browser login belum berjalan: jalankan service login-browser (docker compose up -d login-browser)")
 
-// Browser mengendalikan Chromium di container browser login lewat DevTools:
-// membuka jendela login di browser context sekali pakai, lalu mengambil
-// cookie situsnya setelah user login lewat layar noVNC.
-type Browser struct{}
+// Browser mengendalikan Chromium di satu container browser login lewat
+// DevTools: membuka jendela login di browser context sekali pakai, lalu
+// mengambil cookie situsnya setelah user login lewat layar noVNC.
+type Browser struct {
+	name     string // nama container (di-resolve lewat DNS Docker)
+	fallback bool   // tidak ter-resolve = 127.0.0.1 (middleware lewat go run di laptop)
+}
+
+// NewShared membuat Browser untuk browser login bersama (service
+// login-browser). Di Docker, middleware menjangkaunya lewat nama service; saat
+// middleware dijalankan di luar Docker, port-nya dibuka di 127.0.0.1.
+func NewShared() *Browser { return &Browser{name: sharedHost, fallback: true} }
 
 // host mengembalikan IP container. DevTools hanya menerima Host berupa IP atau
-// localhost, jadi nama service di-resolve dulu.
+// localhost, jadi nama container di-resolve dulu.
 func (b *Browser) host(ctx context.Context) string {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if ips, err := net.DefaultResolver.LookupIPAddr(ctx, browserHost); err == nil && len(ips) > 0 {
+	if ips, err := net.DefaultResolver.LookupIPAddr(ctx, b.name); err == nil && len(ips) > 0 {
 		return ips[0].IP.String()
 	}
-	return "127.0.0.1"
+	if b.fallback {
+		return "127.0.0.1"
+	}
+	return b.name
 }
 
 // VNCAddr mengembalikan host:port websockify untuk layar login.

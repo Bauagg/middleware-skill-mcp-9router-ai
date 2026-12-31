@@ -63,6 +63,9 @@ type ContainerSpec struct {
 	PublishHost string // "" = tidak dipublikasikan ke host; mis. 127.0.0.1 untuk pengembangan lokal
 	MemoryMB    int64
 	CPUs        float64
+	ShmMB       int64 // ukuran /dev/shm (0 = bawaan Docker 64 MB)
+	NoRestart   bool  // true = tidak dinyalakan ulang otomatis (container sekali pakai)
+	PidsLimit   int64 // batas jumlah proses/thread (0 = 512)
 }
 
 // ContainerState adalah ringkasan status container.
@@ -83,28 +86,41 @@ var ErrContainerNotFound = errors.New("container tidak ditemukan")
 // tanpa mount folder host, dan hanya tersambung ke network yang diberikan.
 func (d *Docker) Create(ctx context.Context, s ContainerSpec) (string, error) {
 	port := fmt.Sprintf("%d/tcp", s.Port)
+	pids := s.PidsLimit
+	if pids <= 0 {
+		pids = 512
+	}
+	restart := "unless-stopped"
+	if s.NoRestart {
+		restart = "no"
+	}
 	host := map[string]any{
 		"NetworkMode":   s.Network,
 		"Memory":        s.MemoryMB << 20,
 		"MemorySwap":    s.MemoryMB << 20, // tanpa swap tambahan
 		"NanoCpus":      int64(s.CPUs * 1e9),
-		"PidsLimit":     512,
+		"PidsLimit":     pids,
 		"CapDrop":       []string{"ALL"},
 		"SecurityOpt":   []string{"no-new-privileges"},
 		"Privileged":    false,
-		"RestartPolicy": map[string]any{"Name": "unless-stopped"},
+		"RestartPolicy": map[string]any{"Name": restart},
 		"LogConfig":     map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "5m", "max-file": "2"}},
 	}
-	if s.PublishHost != "" {
+	if s.ShmMB > 0 {
+		host["ShmSize"] = s.ShmMB << 20
+	}
+	if s.PublishHost != "" && s.Port > 0 {
 		host["PortBindings"] = map[string]any{port: []map[string]string{{"HostIp": s.PublishHost, "HostPort": ""}}}
 	}
 	body := map[string]any{
-		"Image":        s.Image,
-		"Cmd":          s.Cmd,
-		"Env":          s.Env,
-		"Labels":       s.Labels,
-		"ExposedPorts": map[string]any{port: map[string]any{}},
-		"HostConfig":   host,
+		"Image":      s.Image,
+		"Cmd":        s.Cmd,
+		"Env":        s.Env,
+		"Labels":     s.Labels,
+		"HostConfig": host,
+	}
+	if s.Port > 0 {
+		body["ExposedPorts"] = map[string]any{port: map[string]any{}}
 	}
 	var out struct {
 		ID string `json:"Id"`
@@ -159,6 +175,61 @@ func (d *Docker) Inspect(ctx context.Context, id string) (*ContainerState, error
 		}
 	}
 	return st, nil
+}
+
+// ContainerInfo adalah satu baris daftar container.
+type ContainerInfo struct {
+	ID      string
+	Name    string
+	Labels  map[string]string
+	Created time.Time
+	State   string
+}
+
+// List mengambil container (termasuk yang berhenti) yang memiliki label
+// key=value.
+func (d *Docker) List(ctx context.Context, label string) ([]ContainerInfo, error) {
+	f, _ := json.Marshal(map[string][]string{"label": {label}})
+	var out []struct {
+		ID      string            `json:"Id"`
+		Names   []string          `json:"Names"`
+		Labels  map[string]string `json:"Labels"`
+		Created int64             `json:"Created"`
+		State   string            `json:"State"`
+	}
+	if err := d.do(ctx, http.MethodGet, "/containers/json?all=1&filters="+url.QueryEscape(string(f)), nil, &out); err != nil {
+		if errors.Is(err, ErrContainerNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	rows := make([]ContainerInfo, 0, len(out))
+	for _, c := range out {
+		name := ""
+		if len(c.Names) > 0 {
+			name = strings.TrimPrefix(c.Names[0], "/")
+		}
+		rows = append(rows, ContainerInfo{ID: c.ID, Name: name, Labels: c.Labels, Created: time.Unix(c.Created, 0), State: c.State})
+	}
+	return rows, nil
+}
+
+// Ping memeriksa Docker API bisa dihubungi.
+func (d *Docker) Ping(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/_ping", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := d.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("Docker tidak dapat dihubungi: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("Docker menjawab %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // Logs mengambil baris terakhir log container (stdout + stderr).

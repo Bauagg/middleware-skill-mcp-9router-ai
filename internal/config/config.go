@@ -192,6 +192,16 @@ type MCPConfig struct {
 	RunnerMemoryMB     int           // MCP_RUNNER_MEMORY_MB: batas memori per container
 	RunnerCPUs         float64       // MCP_RUNNER_CPUS: batas CPU per container
 	RunnerStartTimeout time.Duration // MCP_RUNNER_START_TIMEOUT: batas clone + install + siap
+
+	// --- browser login akun AI (satu container per login, lewat Docker API yang sama) ---
+	LoginBrowserImage        string        // LOGIN_BROWSER_IMAGE: image browser login ("" = browser bersama service login-browser)
+	LoginBrowserNetwork      string        // LOGIN_BROWSER_NETWORK: network khusus browser login (middleware ikut tersambung)
+	LoginBrowserPrefix       string        // LOGIN_BROWSER_CONTAINER_PREFIX: awalan nama container (dev & prod 1 VPS wajib beda)
+	LoginBrowserAllowHost    string        // LOGIN_BROWSER_ALLOW_HOST: nama middleware di network itu (satu-satunya yang boleh membuka DevTools/VNC)
+	LoginBrowserMax          int           // LOGIN_BROWSER_MAX: browser login sekaligus
+	LoginBrowserMemoryMB     int           // LOGIN_BROWSER_MEMORY_MB: batas memori per browser
+	LoginBrowserMinFreeMB    int           // LOGIN_BROWSER_MIN_FREE_MB: memori tersedia server minimal untuk membuka browser baru
+	LoginBrowserStartTimeout time.Duration // LOGIN_BROWSER_START_TIMEOUT: batas browser siap
 }
 
 // ImageConfig berisi pengaturan pembuat gambar lewat chat (tool generate_image).
@@ -553,6 +563,26 @@ func loadMCPConfig() (MCPConfig, error) {
 	}
 	if c.RunnerMemoryMB < 128 || c.RunnerCPUs <= 0 || c.RunnerStartTimeout <= 0 {
 		return c, fmt.Errorf("MCP_RUNNER_MEMORY_MB minimal 128, MCP_RUNNER_CPUS dan MCP_RUNNER_START_TIMEOUT harus > 0")
+	}
+
+	c.LoginBrowserImage = strings.TrimSpace(getEnv("LOGIN_BROWSER_IMAGE", ""))
+	c.LoginBrowserNetwork = strings.TrimSpace(getEnv("LOGIN_BROWSER_NETWORK", "middleware_login_net"))
+	c.LoginBrowserPrefix = strings.TrimSpace(getEnv("LOGIN_BROWSER_CONTAINER_PREFIX", "middleware-login-"))
+	c.LoginBrowserAllowHost = strings.TrimSpace(getEnv("LOGIN_BROWSER_ALLOW_HOST", "middleware"))
+	if c.LoginBrowserMax, err = getEnvInt("LOGIN_BROWSER_MAX", 3); err != nil {
+		return c, err
+	}
+	if c.LoginBrowserMemoryMB, err = getEnvInt("LOGIN_BROWSER_MEMORY_MB", 768); err != nil {
+		return c, err
+	}
+	if c.LoginBrowserMinFreeMB, err = getEnvInt("LOGIN_BROWSER_MIN_FREE_MB", 250); err != nil {
+		return c, err
+	}
+	if c.LoginBrowserStartTimeout, err = getEnvDuration("LOGIN_BROWSER_START_TIMEOUT", time.Minute); err != nil {
+		return c, err
+	}
+	if c.LoginBrowserMax < 1 || c.LoginBrowserMemoryMB < 256 || c.LoginBrowserMinFreeMB < 0 || c.LoginBrowserStartTimeout <= 0 {
+		return c, fmt.Errorf("LOGIN_BROWSER_MAX minimal 1, LOGIN_BROWSER_MEMORY_MB minimal 256, LOGIN_BROWSER_MIN_FREE_MB tidak boleh negatif, LOGIN_BROWSER_START_TIMEOUT harus > 0")
 	}
 
 	if c.MaxTools < 0 || c.MaxSteps < 0 || c.ResultMaxTokens < 0 || c.TotalMaxTokens < 0 {

@@ -12,6 +12,7 @@ package router
 import (
 	"context"
 	"crypto/sha256"
+	"github.com/Bauagg/middleware-skill-ai/internal/clients/loginbrowser"
 	"os"
 	"time"
 
@@ -303,6 +304,7 @@ func newAIAccounts(cfg *config.Config, db *gorm.DB, r *gin.Engine, api *gin.Rout
 	}
 	// alamat API provider diisi admin, jadi boleh menuju jaringan internal
 	svc := aiaccount.NewService(repo, box, cfg.App.BaseURL, clients.NewImageClient(true))
+	svc.SetLoginPool(newLoginPool(cfg))
 	if err := svc.Seed(context.Background()); err != nil {
 		logger.Fatal("provider AI bawaan gagal dibuat", zap.Error(err))
 	}
@@ -314,6 +316,52 @@ func newAIAccounts(cfg *config.Config, db *gorm.DB, r *gin.Engine, api *gin.Rout
 		logger.Info("MCP_TOKEN_KEY kosong: akun AI dimatikan")
 	}
 	return svc
+}
+
+// newLoginPool memilih sumber browser login akun AI. Bila LOGIN_BROWSER_IMAGE
+// dan MCP_DOCKER_HOST diisi, tiap login mendapat container browser sendiri
+// yang dihapus sesudah login selesai (tidak memakan RAM saat tidak dipakai,
+// dan beberapa user bisa login bersamaan). Tanpa itu dipakai satu browser
+// bersama (service login-browser), hanya satu login sekaligus.
+func newLoginPool(cfg *config.Config) loginbrowser.Pool {
+	if cfg.MCP.LoginBrowserImage == "" || cfg.MCP.DockerHost == "" {
+		logger.Info("browser login: satu browser bersama (service login-browser)")
+		return loginbrowser.NewSharedPool()
+	}
+	d, err := clients.NewDocker(cfg.MCP.DockerHost)
+	if err != nil {
+		logger.Fatal("MCP_DOCKER_HOST tidak valid", zap.Error(err))
+	}
+	pool := loginbrowser.NewDockerPool(d, loginbrowser.DockerOptions{
+		Image:        cfg.MCP.LoginBrowserImage,
+		Network:      cfg.MCP.LoginBrowserNetwork,
+		Prefix:       cfg.MCP.LoginBrowserPrefix,
+		AllowHost:    cfg.MCP.LoginBrowserAllowHost,
+		Max:          cfg.MCP.LoginBrowserMax,
+		MemoryMB:     int64(cfg.MCP.LoginBrowserMemoryMB),
+		MinFreeMB:    int64(cfg.MCP.LoginBrowserMinFreeMB),
+		StartTimeout: cfg.MCP.LoginBrowserStartTimeout,
+		MaxAge:       aiaccount.LoginMaxAge,
+	})
+	// browser yang tertinggal (middleware restart di tengah login) dibuang saat
+	// start, lalu dicek tiap menit
+	if r, ok := pool.(loginbrowser.Reaper); ok {
+		go func() {
+			for {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				if n, err := r.Reap(ctx); err != nil {
+					logger.Warn("bersihkan browser login gagal", zap.Error(err))
+				} else if n > 0 {
+					logger.Info("browser login tertinggal dihapus", zap.Int("jumlah", n))
+				}
+				cancel()
+				time.Sleep(time.Minute)
+			}
+		}()
+	}
+	logger.Info("browser login: satu container per login",
+		zap.String("image", cfg.MCP.LoginBrowserImage), zap.Int("max", cfg.MCP.LoginBrowserMax))
+	return pool
 }
 
 // linkKey menurunkan kunci tanda tangan link login MCP dari MCP_TOKEN_KEY

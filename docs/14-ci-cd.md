@@ -9,7 +9,7 @@ Dua workflow, polanya sama dengan repo lain di VPS yang sama (backend Rust, API 
 | Tag image | `dev` + `sha-xxxxxxx` | `vX.Y.Z` (tanpa `latest`) |
 | Folder di VPS | secret `DEV_VPS_APP_DIR` (mis. `/root/app/middleware-skill-ai-dev`) | secret `PROD_VPS_APP_DIR` (mis. `/root/app/middleware-skill-ai-prod`) |
 | Domain (backend; frontend: middleware-ai-dev / middleware-ai) | `middleware-ai-be-dev.athenastudio.my.id` | `middleware-ai-be.athenastudio.my.id` |
-| Container | `middleware-skill-ai-dev` (+ `-searxng`, `-docker-proxy`, `-login-browser`) | `middleware-skill-ai` (+ sama) |
+| Container | `middleware-skill-ai-dev` (+ `-searxng`, `-docker-proxy`; browser login `-login-<id>` hanya selama ada yang login) | `middleware-skill-ai` (+ sama) |
 | Port di VPS (127.0.0.1) | `4100` | `4000` |
 | Awalan container MCP dari GitHub | `mcpx-dev-` | `mcpx-` |
 | Setelah deploy | cek `/health` | cek `/health`, lalu GitHub Release |
