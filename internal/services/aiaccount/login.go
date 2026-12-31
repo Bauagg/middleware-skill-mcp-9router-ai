@@ -44,8 +44,10 @@ const vncReadyWait = 55 * time.Second
 // ditutup cepat supaya browsernya tidak memakan RAM/CPU: FE memantau status
 // tiap 2 detik dan layar login tersambung terus selama dialog terbuka.
 const (
-	loginIdleTimeout = 20 * time.Second // tanpa layar tersambung dan tanpa pantauan status
-	loginNoScreen    = time.Minute      // layar tidak tersambung (lagi) walau status masih dipantau
+	// tanpa layar tersambung dan tanpa pantauan status; cukup longgar supaya login
+	// tidak ditutup saat VPS sesaat macet dan permintaan status FE tertahan
+	loginIdleTimeout = 45 * time.Second
+	loginNoScreen    = time.Minute // layar tidak tersambung (lagi) walau status masih dipantau
 	loginReapEvery   = 5 * time.Second
 )
 
@@ -430,6 +432,11 @@ func (s *Service) storeLogin(ctx context.Context, ls *loginSession, name string)
 	}
 	if !cookies.HasAny(got, p.Info.SessionCookies) {
 		return nil, errNotLoggedIn
+	}
+	// Sesi sudah diambil: browser per user langsung dihapus (dan cadangan
+	// disiapkan lagi) tanpa menunggu akun selesai dicek, yang bisa makan waktu.
+	if pool := s.loginPool(); !pool.Shared() {
+		pool.Release(ctx, ls.id, browser)
 	}
 	raw, _ := json.Marshal(got)
 	c := string(raw)
