@@ -13,7 +13,10 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/Bauagg/middleware-skill-ai/internal/clients"
+	"github.com/Bauagg/middleware-skill-ai/internal/logger"
 )
 
 // Pool memberi browser untuk satu sesi login, lalu membereskannya sesudah
@@ -251,6 +254,7 @@ func (p *dockerPool) start(ctx context.Context, name string) (*Browser, error) {
 		}
 		select {
 		case <-ctx.Done():
+			p.logTail(cid, name)
 			return nil, errors.New("browser login tidak siap tepat waktu (server sedang sibuk); coba lagi")
 		case <-time.After(500 * time.Millisecond):
 		}
@@ -313,6 +317,24 @@ func (p *dockerPool) Reap(ctx context.Context) (int, error) {
 		}
 	}
 	return removed, nil
+}
+
+// logTail mencatat baris terakhir log container yang gagal siap, untuk mencari
+// penyebabnya (container dihapus sesudah ini, jadi lognya ikut hilang).
+func (p *dockerPool) logTail(id, name string) {
+	l, ok := p.d.(interface {
+		Logs(ctx context.Context, id string, tail int) (string, error)
+	})
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := l.Logs(ctx, id, 30)
+	if err != nil {
+		return
+	}
+	logger.Warn("log browser login yang tidak siap", zap.String("container", name), zap.String("log", out))
 }
 
 func randomID() string {

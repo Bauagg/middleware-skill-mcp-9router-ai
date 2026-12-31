@@ -39,17 +39,13 @@ websockify 127.0.0.1:6091 127.0.0.1:5900 >/tmp/websockify.log 2>&1 &
 socat "TCP4-LISTEN:6090,fork,reuseaddr${RANGE}" TCP:127.0.0.1:6091 &
 socat "TCP4-LISTEN:9333,fork,reuseaddr${RANGE}" TCP:127.0.0.1:9222 &
 
-# --kiosk: jendela login tampil penuh tanpa bilah tab, bilah alamat, dan menu,
-# jadi user tidak bisa membuka tab baru atau mengetik alamat lain (tab yang
-# tetap terbuka lewat pintasan ditutup middleware). Popup dari halaman login
-# (verifikasi Google) tetap bisa terbuka.
+# Jendela login dibuat layar penuh oleh middleware lewat DevTools (tanpa bilah
+# tab dan alamat); --kiosk tidak dipakai karena di VPS kecil membuat Chromium
+# tidak siap tepat waktu.
 # profil sementara: setiap login memakai browser context terpisah yang
 # langsung dibuang setelah sesinya diambil middleware (mode per user: seluruh
 # container dihapus)
 exec chromium \
-  --kiosk \
-  --disable-features=Translate,MediaRouter \
-  --disable-session-crashed-bubble --noerrdialogs \
   --user-data-dir=/tmp/profile \
   --remote-debugging-port=9222 \
   --no-sandbox --no-first-run --no-default-browser-check \
