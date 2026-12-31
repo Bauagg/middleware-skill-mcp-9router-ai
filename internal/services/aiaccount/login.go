@@ -44,7 +44,9 @@ const vncReadyWait = 55 * time.Second
 // ditutup cepat supaya browsernya tidak memakan RAM/CPU: FE memantau status
 // tiap 2 detik dan layar login tersambung terus selama dialog terbuka.
 const (
-	loginIdleTimeout = 20 * time.Second // tanpa layar tersambung dan tanpa pantauan status
+	// tanpa layar tersambung dan tanpa pantauan status; cukup longgar supaya login
+	// tidak ditutup saat VPS sesaat macet dan permintaan status FE tertahan
+	loginIdleTimeout = 45 * time.Second
 	loginNoScreen    = time.Minute      // layar tidak tersambung (lagi) walau status masih dipantau
 	loginReapEvery   = 5 * time.Second
 )
