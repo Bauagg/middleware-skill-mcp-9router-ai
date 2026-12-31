@@ -246,19 +246,52 @@ func (p *dockerPool) start(ctx context.Context, name string) (*Browser, error) {
 		return nil, fmt.Errorf("browser login tidak bisa dijalankan: %w", err)
 	}
 	b := &Browser{name: name}
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, p.opt.StartTimeout)
 	defer cancel()
+	lastCheck := time.Now()
 	for {
 		if p.ready(ctx, b) {
+			if d := time.Since(started); d > 30*time.Second {
+				logger.Warn("browser login lambat siap", zap.String("container", name), zap.Duration("lama", d))
+			} else {
+				logger.Info("browser login siap", zap.String("container", name), zap.Duration("lama", d))
+			}
 			return b, nil
+		}
+		// container yang sudah berhenti (mis. entrypoint gagal) tidak akan
+		// pernah siap: laporkan sekarang, jangan tunggu sampai batas waktu
+		if time.Since(lastCheck) >= 3*time.Second {
+			lastCheck = time.Now()
+			if st := p.state(cid); st != nil && !st.Running {
+				p.logTail(cid, name, "berhenti sebelum siap")
+				return nil, fmt.Errorf("browser login berhenti sebelum siap (status %s, kode %d); coba lagi", st.Status, st.ExitCode)
+			}
 		}
 		select {
 		case <-ctx.Done():
-			p.logTail(cid, name)
+			p.logTail(cid, name, "tidak siap tepat waktu")
 			return nil, errors.New("browser login tidak siap tepat waktu (server sedang sibuk); coba lagi")
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// state membaca status container bila client Docker mendukungnya.
+func (p *dockerPool) state(id string) *clients.ContainerState {
+	in, ok := p.d.(interface {
+		Inspect(ctx context.Context, id string) (*clients.ContainerState, error)
+	})
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := in.Inspect(ctx, id)
+	if err != nil {
+		return nil
+	}
+	return st
 }
 
 // Release menghapus container browser sesi id, langsung (tanpa menunggu
@@ -321,20 +354,25 @@ func (p *dockerPool) Reap(ctx context.Context) (int, error) {
 
 // logTail mencatat baris terakhir log container yang gagal siap, untuk mencari
 // penyebabnya (container dihapus sesudah ini, jadi lognya ikut hilang).
-func (p *dockerPool) logTail(id, name string) {
+func (p *dockerPool) logTail(id, name, why string) {
+	fields := []zap.Field{zap.String("container", name), zap.String("sebab", why)}
+	if st := p.state(id); st != nil {
+		fields = append(fields, zap.String("status", st.Status), zap.Int("kode_keluar", st.ExitCode))
+	}
 	l, ok := p.d.(interface {
 		Logs(ctx context.Context, id string, tail int) (string, error)
 	})
-	if !ok {
-		return
+	if ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		out, err := l.Logs(ctx, id, 40)
+		cancel()
+		if err != nil {
+			fields = append(fields, zap.String("log_gagal", err.Error()))
+		} else {
+			fields = append(fields, zap.String("log", out))
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := l.Logs(ctx, id, 30)
-	if err != nil {
-		return
-	}
-	logger.Warn("log browser login yang tidak siap", zap.String("container", name), zap.String("log", out))
+	logger.Warn("log browser login yang tidak siap", fields...)
 }
 
 func randomID() string {
