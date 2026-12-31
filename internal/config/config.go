@@ -578,7 +578,7 @@ func loadMCPConfig() (MCPConfig, error) {
 	if c.LoginBrowserMinFreeMB, err = getEnvInt("LOGIN_BROWSER_MIN_FREE_MB", 250); err != nil {
 		return c, err
 	}
-	if c.LoginBrowserStartTimeout, err = getEnvDuration("LOGIN_BROWSER_START_TIMEOUT", time.Minute); err != nil {
+	if c.LoginBrowserStartTimeout, err = getEnvDuration("LOGIN_BROWSER_START_TIMEOUT", 90*time.Second); err != nil {
 		return c, err
 	}
 	if c.LoginBrowserMax < 1 || c.LoginBrowserMemoryMB < 256 || c.LoginBrowserMinFreeMB < 0 || c.LoginBrowserStartTimeout <= 0 {

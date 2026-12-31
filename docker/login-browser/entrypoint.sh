@@ -36,8 +36,8 @@ Xvfb "$DISPLAY" -screen 0 "${SCREEN_W}x${SCREEN_H}x24" -nolisten tcp &
 sleep 1
 x11vnc -display "$DISPLAY" -localhost -nopw -forever -shared -rfbport 5900 -quiet -bg -o /tmp/x11vnc.log
 websockify 127.0.0.1:6091 127.0.0.1:5900 >/tmp/websockify.log 2>&1 &
-socat "TCP-LISTEN:6090,fork,reuseaddr${RANGE}" TCP:127.0.0.1:6091 &
-socat "TCP-LISTEN:9333,fork,reuseaddr${RANGE}" TCP:127.0.0.1:9222 &
+socat "TCP4-LISTEN:6090,fork,reuseaddr${RANGE}" TCP:127.0.0.1:6091 &
+socat "TCP4-LISTEN:9333,fork,reuseaddr${RANGE}" TCP:127.0.0.1:9222 &
 
 # profil sementara: setiap login memakai browser context terpisah yang
 # langsung dibuang setelah sesinya diambil middleware (mode per user: seluruh
