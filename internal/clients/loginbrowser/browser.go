@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -35,6 +36,9 @@ var ErrBrowserDown = errors.New("browser login belum berjalan: jalankan service 
 type Browser struct {
 	name     string // nama container (di-resolve lewat DNS Docker)
 	fallback bool   // tidak ter-resolve = 127.0.0.1 (middleware lewat go run di laptop)
+
+	mu sync.Mutex
+	ip string // hasil resolve terakhir; dikosongkan bila DevTools tidak menjawab
 }
 
 // NewShared membuat Browser untuk browser login bersama (service
@@ -44,11 +48,23 @@ func NewShared() *Browser { return &Browser{name: sharedHost, fallback: true} }
 
 // host mengembalikan IP container. DevTools hanya menerima Host berupa IP atau
 // localhost, jadi nama container di-resolve dulu.
+// Hasilnya disimpan: di VPS yang sibuk DNS Docker bisa lambat, dan nama (bukan
+// IP) membuat DevTools menolak permintaan.
 func (b *Browser) host(ctx context.Context) string {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	b.mu.Lock()
+	ip := b.ip
+	b.mu.Unlock()
+	if ip != "" {
+		return ip
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if ips, err := net.DefaultResolver.LookupIPAddr(ctx, b.name); err == nil && len(ips) > 0 {
-		return ips[0].IP.String()
+		ip = ips[0].IP.String()
+		b.mu.Lock()
+		b.ip = ip
+		b.mu.Unlock()
+		return ip
 	}
 	if b.fallback {
 		return "127.0.0.1"
@@ -69,7 +85,7 @@ func (b *Browser) Available(ctx context.Context) bool {
 
 func (b *Browser) debuggerURL(ctx context.Context) (string, error) {
 	addr := net.JoinHostPort(b.host(ctx), strconv.Itoa(cdpPort))
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/json/version", nil)
 	if err != nil {
@@ -77,6 +93,7 @@ func (b *Browser) debuggerURL(ctx context.Context) (string, error) {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
+		b.forgetIP() // container mungkin dibuat ulang dengan IP lain
 		return "", ErrBrowserDown
 	}
 	defer resp.Body.Close()
@@ -84,6 +101,7 @@ func (b *Browser) debuggerURL(ctx context.Context) (string, error) {
 		URL string `json:"webSocketDebuggerUrl"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&v); err != nil || v.URL == "" {
+		b.forgetIP()
 		return "", ErrBrowserDown
 	}
 	// URL-nya berisi alamat internal container (localhost:9222): arahkan ke socat
@@ -93,6 +111,12 @@ func (b *Browser) debuggerURL(ctx context.Context) (string, error) {
 	}
 	u.Host = addr
 	return u.String(), nil
+}
+
+func (b *Browser) forgetIP() {
+	b.mu.Lock()
+	b.ip = ""
+	b.mu.Unlock()
 }
 
 // call menjalankan satu perintah DevTools di level browser.

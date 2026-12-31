@@ -3,6 +3,7 @@ package aiaccount
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,4 +96,68 @@ func TestCancelWhileStarting(t *testing.T) {
 	if len(pool.released) != 1 {
 		t.Fatalf("release = %v", pool.released)
 	}
+}
+
+// countPool memberi browser palsu (tanpa DevTools) untuk tes pembersihan.
+type countPool struct {
+	mu       sync.Mutex
+	released []string
+}
+
+func (p *countPool) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.released)
+}
+
+func (p *countPool) Acquire(context.Context, string) (*loginbrowser.Browser, error) {
+	return nil, errors.New("tidak dipakai")
+}
+func (p *countPool) Release(_ context.Context, id string, _ *loginbrowser.Browser) {
+	p.mu.Lock()
+	p.released = append(p.released, id)
+	p.mu.Unlock()
+}
+func (p *countPool) Available(context.Context) bool { return true }
+func (p *countPool) Shared() bool                   { return false }
+
+func TestAbandonedLoginIsClosed(t *testing.T) {
+	pool := &countPool{}
+	s := &Service{}
+	s.SetLoginPool(pool)
+	old := time.Now().Add(-time.Minute)
+	ls := &loginSession{id: "gone", ticket: "tk", ready: make(chan struct{}), userID: "u1",
+		expires: time.Now().Add(loginTTL), state: LoginWaiting, lastSeen: old, lastScreen: old}
+	s.logins.active = map[string]*loginSession{ls.id: ls}
+
+	// layar masih tersambung: tidak ditutup walau status tidak dipantau
+	s.ScreenOpened("tk")
+	s.logins.mu.Lock()
+	ls.lastSeen = old
+	s.logins.mu.Unlock()
+	go s.reapAbandoned(ls)
+	time.Sleep(loginReapEvery + time.Second)
+	if _, ok := s.ActiveLogin("gone"); !ok {
+		t.Fatal("login ditutup padahal layar masih tersambung")
+	}
+
+	// layar terputus dan tidak ada pantauan: ditutup
+	s.ScreenClosed("tk")
+	s.logins.mu.Lock()
+	ls.lastSeen, ls.lastScreen = old, old
+	s.logins.mu.Unlock()
+	time.Sleep(loginReapEvery + time.Second)
+	if _, ok := s.ActiveLogin("gone"); ok {
+		t.Fatal("login yang ditinggal tidak ditutup")
+	}
+	if pool.count() != 1 {
+		t.Fatal("browser tidak dimatikan")
+	}
+}
+
+func (s *Service) ActiveLogin(id string) (*loginSession, bool) {
+	s.logins.mu.Lock()
+	defer s.logins.mu.Unlock()
+	ls, ok := s.logins.active[id]
+	return ls, ok
 }

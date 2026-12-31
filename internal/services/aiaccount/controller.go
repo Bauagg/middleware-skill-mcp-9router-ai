@@ -219,6 +219,9 @@ func (h *Controller) LoginVNC(c *gin.Context) {
 		apperror.Handle(c, apperror.NewForbidden("tiket layar login tidak berlaku: mulai login lagi"))
 		return
 	}
+	ticket := c.Query("ticket")
+	h.service.ScreenOpened(ticket)
+	defer h.service.ScreenClosed(ticket)
 	target := &url.URL{Scheme: "http", Host: addr}
 	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 		r.SetURL(target)

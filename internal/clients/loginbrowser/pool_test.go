@@ -193,3 +193,49 @@ func TestMemAvailable(t *testing.T) {
 		t.Fatal("file tidak ada harus ok=false")
 	}
 }
+
+func TestDockerPoolWarmSpare(t *testing.T) {
+	f := newFake()
+	p := newTestPool(f, 3, writeMem(t, 900))
+	p.opt.Warm = 1
+	ctx := context.Background()
+
+	p.Refill(ctx)
+	if len(p.spares) != 1 || len(f.created) != 1 {
+		t.Fatalf("cadangan tidak disiapkan: spares=%d created=%d", len(p.spares), len(f.created))
+	}
+	spare := p.running[p.spares[0]].name
+
+	b, err := p.Acquire(ctx, "user1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.name != spare {
+		t.Fatalf("login tidak memakai cadangan hangat: %s, mau %s", b.name, spare)
+	}
+	// cadangan baru dinyalakan di latar
+	deadline := time.Now().Add(time.Second)
+	for {
+		p.mu.Lock()
+		n := len(p.spares)
+		p.mu.Unlock()
+		if n == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	p.mu.Lock()
+	if len(p.spares) != 1 {
+		t.Fatalf("cadangan baru tidak dinyalakan: %d", len(p.spares))
+	}
+	p.mu.Unlock()
+
+	// reap tidak menyentuh cadangan maupun browser user1
+	if n, _ := p.Reap(ctx); n != 0 {
+		t.Fatalf("reap menghapus %d container yang dipakai", n)
+	}
+	p.Release(ctx, "user1", b)
+	if _, ok := f.created[spare]; ok {
+		t.Fatal("browser user1 (bekas cadangan) tidak dihapus sesudah selesai")
+	}
+}

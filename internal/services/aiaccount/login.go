@@ -40,6 +40,15 @@ const loginStartTimeout = 2 * time.Minute
 // Di bawah batas proxy di depannya (Nginx: 60 detik) supaya jawabannya jelas.
 const vncReadyWait = 55 * time.Second
 
+// Login yang ditinggal (tab ditutup, halaman dimuat ulang, layar terputus)
+// ditutup cepat supaya browsernya tidak memakan RAM/CPU: FE memantau status
+// tiap 2 detik dan layar login tersambung terus selama dialog terbuka.
+const (
+	loginIdleTimeout = 20 * time.Second // tanpa layar tersambung dan tanpa pantauan status
+	loginNoScreen    = time.Minute      // layar tidak tersambung (lagi) walau status masih dipantau
+	loginReapEvery   = 5 * time.Second
+)
+
 // LoginMaxAge: browser login yang lebih tua dari ini pasti sudah tidak
 // dipakai (login kedaluwarsa + waktu menyimpan), jadi selalu dihapus.
 const LoginMaxAge = loginTTL + 5*time.Minute
@@ -87,11 +96,14 @@ type loginSession struct {
 	expires               time.Time
 
 	// dijaga logins.mu
-	browser   *loginbrowser.Browser // nil selama browser masih disiapkan
-	contextID string
-	state     string
-	account   *Account
-	err       string
+	lastSeen   time.Time             // terakhir FE memantau status atau layar tersambung/terputus
+	screens    int                   // layar (WebSocket noVNC) yang sedang tersambung
+	lastScreen time.Time             // terakhir layar tersambung atau terputus
+	browser    *loginbrowser.Browser // nil selama browser masih disiapkan
+	contextID  string
+	state      string
+	account    *Account
+	err        string
 }
 
 // logins menyimpan login yang sedang berjalan. Pada mode Docker tiap login
@@ -164,7 +176,8 @@ func (s *Service) StartLogin(ctx context.Context, in StartLoginInput) (*LoginVie
 	// login lama user ini ditutup dulu, supaya browsernya tidak ikut memakan slot
 	s.cancelUserLogins(ctx, user, "")
 
-	ls := &loginSession{id: randomHex(12), ticket: randomHex(24), ready: make(chan struct{}),
+	now := time.Now()
+	ls := &loginSession{id: randomHex(12), ticket: randomHex(24), ready: make(chan struct{}), lastSeen: now, lastScreen: now,
 		userID: user, role: userctx.Role(ctx), providerID: p.ID, accountID: in.AccountID,
 		name: strings.TrimSpace(in.Name), expires: time.Now().Add(loginTTL), state: LoginWaiting}
 	if pool.Shared() {
@@ -182,6 +195,7 @@ func (s *Service) StartLogin(ctx context.Context, in StartLoginInput) (*LoginVie
 	// login lain user ini yang dimulai bersamaan (dua klik cepat) ikut ditutup
 	s.cancelUserLogins(ctx, user, ls.id)
 	time.AfterFunc(loginTTL, func() { s.expireLogin(ls.id) })
+	go s.reapAbandoned(ls)
 
 	if pool.Shared() {
 		go s.watchLogin(ls, p)
@@ -234,6 +248,7 @@ func (s *Service) prepareLogin(ctx context.Context, ls *loginSession, loginURL s
 	}
 	s.logins.mu.Lock()
 	ls.browser, ls.contextID = browser, contextID
+	ls.lastScreen = time.Now() // waktu tunggu layar dihitung sejak browser siap
 	_, active := s.logins.active[ls.id]
 	s.logins.mu.Unlock()
 	if !active && !pool.Shared() {
@@ -305,6 +320,9 @@ func (s *Service) LoginStatus(ctx context.Context, loginID string) (*LoginView, 
 	if ls == nil || ls.userID != userctx.From(ctx) {
 		return nil, apperror.NewNotFound("sesi login tidak ditemukan atau kedaluwarsa: mulai login lagi")
 	}
+	s.logins.mu.Lock()
+	ls.lastSeen = time.Now()
+	s.logins.mu.Unlock()
 	return s.view(ls), nil
 }
 
@@ -471,6 +489,61 @@ func (s *Service) CancelLogin(ctx context.Context, loginID string) error {
 		s.endLogin(ctx, ls)
 	}
 	return nil
+}
+
+// ScreenOpened dan ScreenClosed dipanggil controller selama WebSocket layar
+// login tersambung; layar yang ditinggal membuat login ditutup (reapAbandoned).
+func (s *Service) ScreenOpened(ticket string) {
+	s.touchScreen(ticket, 1)
+}
+
+// ScreenClosed lihat ScreenOpened.
+func (s *Service) ScreenClosed(ticket string) {
+	s.touchScreen(ticket, -1)
+}
+
+func (s *Service) touchScreen(ticket string, delta int) {
+	s.logins.mu.Lock()
+	defer s.logins.mu.Unlock()
+	for _, ls := range s.logins.active {
+		if subtle.ConstantTimeCompare([]byte(ls.ticket), []byte(ticket)) == 1 {
+			ls.screens += delta
+			if ls.screens < 0 {
+				ls.screens = 0
+			}
+			ls.lastSeen, ls.lastScreen = time.Now(), time.Now()
+		}
+	}
+}
+
+// reapAbandoned menutup login yang ditinggal user (tab ditutup, halaman dimuat
+// ulang, dialog ditutup tanpa Batal, layar terputus), supaya browsernya
+// langsung dimatikan dan tidak memakan RAM/CPU sampai kedaluwarsa.
+func (s *Service) reapAbandoned(ls *loginSession) {
+	t := time.NewTicker(loginReapEvery)
+	defer t.Stop()
+	for range t.C {
+		s.logins.mu.Lock()
+		if s.logins.active[ls.id] != ls {
+			s.logins.mu.Unlock()
+			return
+		}
+		waiting := ls.state == LoginWaiting
+		noScreen := ls.screens == 0
+		starting := ls.browser == nil
+		idle := time.Since(ls.lastSeen)
+		screenGone := time.Since(ls.lastScreen)
+		s.logins.mu.Unlock()
+		if !waiting || !noScreen {
+			continue
+		}
+		if idle > loginIdleTimeout || (!starting && screenGone > loginNoScreen) {
+			logger.Info("login ditinggal, browser login ditutup", zap.String("login", ls.id),
+				zap.Duration("tanpa_pantauan", idle), zap.Duration("tanpa_layar", screenGone))
+			s.endLogin(context.Background(), ls)
+			return
+		}
+	}
 }
 
 // VNCAddr memeriksa tiket layar login dan mengembalikan alamat websockify.
