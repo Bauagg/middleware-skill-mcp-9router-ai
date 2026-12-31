@@ -1,4 +1,4 @@
-# Middleware skill untuk 9Router (+ SearXNG, proxy Docker API, image browser login & runner MCP).
+# Middleware skill untuk 9Router (+ SearXNG, proxy Docker API, browser login, image runner MCP).
 #
 #   cp .env.example .env.docker             # isi DB, Redis, API_KEYS, JWT_SECRET, MCP_TOKEN_KEY, ...
 #   docker network create proxy-net && docker network create data-net   # sekali saja
@@ -9,7 +9,7 @@
 # Laptop / server kosong (build dari kode di folder ini):
 #   docker compose up -d --build
 #
-# Laptop, middleware lewat `go run` (browser login bersama + SearXNG di Docker, port dibuka di 127.0.0.1):
+# Laptop, middleware lewat `go run` (hanya browser login + SearXNG di Docker, port dibuka di 127.0.0.1):
 #   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d login-browser searxng
 #
 # Dev & prod bisa jalan berdampingan di 1 VPS (folder berbeda). Pembedanya di file `.env` (bukan
@@ -60,14 +60,11 @@ services:
       MCP_CONTAINER_PREFIX: ${MCP_CONTAINER_PREFIX:-mcpx-}
       MCP_REPOS_PATH: /app/open_source_mcp
       MCP_RUNNER_PUBLISH_HOST: ""
-      # browser login akun AI: satu container per login, dibuat lewat proxy Docker
-      # yang sama saat user klik Hubungkan dan dihapus sesudah login selesai,
-      # dibatalkan, atau kedaluwarsa. Hanya di network login_net (tidak terjangkau
-      # container MCP); DevTools/VNC-nya hanya menerima koneksi dari middleware.
-      LOGIN_BROWSER_IMAGE: ghcr.io/bauagg/middleware-skill-ai-login-browser:${IMAGE_TAG:-dev}
-      LOGIN_BROWSER_NETWORK: ${CONTAINER_PREFIX:-middleware-skill-ai}_login_net
-      LOGIN_BROWSER_CONTAINER_PREFIX: ${CONTAINER_PREFIX:-middleware-skill-ai}-login-
-      LOGIN_BROWSER_ALLOW_HOST: middleware
+      # browser login akun AI: satu browser bersama yang selalu menyala (service
+      # login-browser), jadi layar login langsung muncul. Browser per user yang
+      # dinyalakan saat Hubungkan (LOGIN_BROWSER_IMAGE, lihat .env.example)
+      # terlalu berat untuk VPS 1,6 GB: menyalakan Chromium dari nol membuat
+      # VPS tersendat. Aktifkan lagi bila RAM/CPU VPS sudah dinaikkan.
 
     # Hanya bisa diakses dari VPS itu sendiri (cek kesehatan saat deploy). Domain publik
     # diteruskan Nginx Proxy Manager lewat network proxy-net ke <CONTAINER_PREFIX>:4000.
@@ -96,16 +93,14 @@ services:
       # image runner harus sudah ada sebelum MCP pertama dijalankan
       mcp-runner:
         condition: service_completed_successfully
-      # image browser login harus sudah ada sebelum login pertama
       login-browser:
-        condition: service_completed_successfully
+        condition: service_started
 
-    # default: searxng & internet; login_net: browser login per user; mcp_net: menjangkau container MCP;
+    # default: searxng, browser login & internet; mcp_net: menjangkau container MCP;
     # docker_api: satu-satunya jalan ke Docker (lewat proxy); proxy-net: dijangkau Nginx
     # Proxy Manager; data-net: menjangkau Postgres & Redis di VPS
     networks:
       - default
-      - login_net
       - mcp_net
       - docker_api
       - proxy-net
@@ -149,20 +144,18 @@ services:
       - docker_api
     logging: *default-logging
 
-  # hanya menyiapkan image browser login akun AI (Google, ChatGPT, ...), lalu
-  # langsung selesai, seperti mcp-runner. Browsernya dibuat middleware per login
-  # (LOGIN_BROWSER_IMAGE di atas): layarnya tampil di FE lewat noVNC, sesinya
-  # diambil lewat DevTools, lalu container-nya dihapus. Tidak ada browser yang
-  # menyala saat tidak ada yang login.
-  # Laptop dengan middleware lewat `go run`: docker-compose.local.yml menyalakan
-  # service ini sebagai browser bersama.
+  # browser untuk login akun AI (Google, ChatGPT, ...) dari halaman "Akun AI" FE: layarnya
+  # tampil di FE lewat noVNC (diteruskan middleware), sesinya diambil middleware
+  # lewat DevTools lalu jendela login dibuang. Hanya di network default (tidak
+  # terjangkau container MCP). Middleware menjangkaunya lewat nama service login-browser.
   login-browser:
     build: ./docker/login-browser
     image: ghcr.io/bauagg/middleware-skill-ai-login-browser:${IMAGE_TAG:-dev}
     container_name: ${CONTAINER_PREFIX:-middleware-skill-ai}-login-browser
-    entrypoint: ["true"]
-    restart: "no"
-    network_mode: none
+    restart: unless-stopped
+    shm_size: 256m
+    mem_limit: 1g
+    logging: *default-logging
 
   # hanya menyiapkan image runner untuk MCP dari GitHub (git, Node 22, pnpm,
   # Python, uv, supergateway), lalu langsung selesai. Container MCP dibuat
@@ -181,11 +174,6 @@ networks:
   # Namanya per environment supaya dev & prod di 1 VPS terpisah.
   mcp_net:
     name: ${CONTAINER_PREFIX:-middleware-skill-ai}_mcp_net
-    driver: bridge
-  # browser login per user (dibuat middleware) + middleware. Butuh internet
-  # untuk halaman login. Namanya per environment supaya dev & prod terpisah.
-  login_net:
-    name: ${CONTAINER_PREFIX:-middleware-skill-ai}_login_net
     driver: bridge
   docker_api:
     internal: true
