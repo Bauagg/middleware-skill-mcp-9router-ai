@@ -50,6 +50,10 @@ func Init(level, dir, env string) error {
 	}
 	if env != "production" {
 		cores = append(cores, zapcore.NewCore(consoleEncoder, zapcore.AddSync(os.Stdout), lvl))
+	} else {
+		// production: peringatan dan error juga ke stdout, supaya terlihat di
+		// `docker logs` tanpa membuka file log di dalam container
+		cores = append(cores, zapcore.NewCore(fileEncoder, zapcore.AddSync(os.Stdout), zapcore.WarnLevel))
 	}
 
 	log = zap.New(zapcore.NewTee(cores...), zap.AddCaller())
