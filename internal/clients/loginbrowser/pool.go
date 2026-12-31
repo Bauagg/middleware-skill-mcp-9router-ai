@@ -167,7 +167,6 @@ func (p *dockerPool) Acquire(ctx context.Context, id string) (*Browser, error) {
 		delete(p.running, key)
 		p.running[id] = s
 		p.mu.Unlock()
-		go p.Refill(context.Background())
 		return s.b, nil
 	}
 	if err := p.roomLocked(); err != nil {
@@ -187,7 +186,6 @@ func (p *dockerPool) Acquire(ctx context.Context, id string) (*Browser, error) {
 		s.b = b
 	}
 	p.mu.Unlock()
-	go p.Refill(context.Background())
 	return b, nil
 }
 
@@ -198,7 +196,10 @@ func (p *dockerPool) Refill(ctx context.Context) {
 		return
 	}
 	p.mu.Lock()
-	if len(p.spares)+p.warming >= p.opt.Warm || p.roomLocked() != nil {
+	// cadangan baru dinyalakan saat tidak ada yang sedang login: menyalakan
+	// Chromium membuat CPU VPS kecil penuh, dan itu memperlambat layar login
+	// user yang sedang berjalan. Dipanggil lagi saat login selesai dan tiap menit.
+	if len(p.spares)+p.warming >= p.opt.Warm || p.inUseLocked() || p.roomLocked() != nil {
 		p.mu.Unlock()
 		return
 	}
@@ -307,6 +308,17 @@ func (p *dockerPool) Release(ctx context.Context, id string, _ *Browser) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	_ = p.d.Remove(ctx, name)
+	go p.Refill(context.Background())
+}
+
+// inUseLocked: ada login yang sedang memakai (atau menyalakan) browser.
+func (p *dockerPool) inUseLocked() bool {
+	for key := range p.running {
+		if !strings.HasPrefix(key, "warm-") {
+			return true
+		}
+	}
+	return false
 }
 
 // Reap menghapus container browser login milik environment ini yang tidak
