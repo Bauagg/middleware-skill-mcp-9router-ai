@@ -11,7 +11,7 @@ FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       chromium xvfb x11vnc websockify socat \
-      fonts-liberation fonts-noto-color-emoji ca-certificates \
+      fonts-liberation fonts-noto-core fonts-noto-color-emoji ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1000 browser
 

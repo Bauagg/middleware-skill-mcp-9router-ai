@@ -298,6 +298,10 @@ func (s *Service) watchLogin(ls *loginSession, p *Provider) {
 			return
 		}
 		got, err := browser.Cookies(ctx, contextID, p.Info.CookieDomains)
+		// tab baru yang dibuka user (Ctrl+T/Ctrl+N) ditutup: layar hanya untuk login
+		if n, _ := browser.CloseStrayTabs(ctx, contextID); n > 0 {
+			logger.Info("tab tambahan di browser login ditutup", zap.String("login", ls.id), zap.Int("jumlah", n))
+		}
 		cancel()
 		if err != nil || !cookies.HasAny(got, p.Info.SessionCookies) {
 			continue // belum login (atau DevTools sesaat tidak menjawab)

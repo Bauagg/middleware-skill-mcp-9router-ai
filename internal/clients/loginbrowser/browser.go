@@ -37,8 +37,9 @@ type Browser struct {
 	name     string // nama container (di-resolve lewat DNS Docker)
 	fallback bool   // tidak ter-resolve = 127.0.0.1 (middleware lewat go run di laptop)
 
-	mu sync.Mutex
-	ip string // hasil resolve terakhir; dikosongkan bila DevTools tidak menjawab
+	mu   sync.Mutex
+	ip   string            // hasil resolve terakhir; dikosongkan bila DevTools tidak menjawab
+	main map[string]string // browser context -> tab halaman login
 }
 
 // NewShared membuat Browser untuk browser login bersama (service
@@ -182,7 +183,51 @@ func (b *Browser) StartLogin(ctx context.Context, loginURL string) (string, erro
 		return "", err
 	}
 	_ = b.call(ctx, "Target.activateTarget", map[string]any{"targetId": t.ID}, nil)
+	b.mu.Lock()
+	if b.main == nil {
+		b.main = map[string]string{}
+	}
+	b.main[bc.ID] = t.ID
+	b.mu.Unlock()
 	return bc.ID, nil
+}
+
+// CloseStrayTabs menutup tab yang dibuka user sendiri di jendela login (Ctrl+T,
+// Ctrl+N, klik tengah), supaya layar login hanya berisi halaman login. Popup
+// yang dibuka halaman login (verifikasi Google, "Login dengan ...") punya
+// pembuka, jadi tetap dibiarkan. Mengembalikan jumlah tab yang ditutup.
+func (b *Browser) CloseStrayTabs(ctx context.Context, contextID string) (int, error) {
+	b.mu.Lock()
+	main := b.main[contextID]
+	b.mu.Unlock()
+	if main == "" {
+		return 0, nil
+	}
+	var r struct {
+		Infos []struct {
+			ID       string `json:"targetId"`
+			Type     string `json:"type"`
+			Opener   string `json:"openerId"`
+			Context  string `json:"browserContextId"`
+			Attached bool   `json:"attached"`
+		} `json:"targetInfos"`
+	}
+	if err := b.call(ctx, "Target.getTargets", map[string]any{}, &r); err != nil {
+		return 0, err
+	}
+	closed := 0
+	for _, t := range r.Infos {
+		if t.Type != "page" || t.Context != contextID || t.ID == main || t.Opener != "" {
+			continue
+		}
+		if err := b.call(ctx, "Target.closeTarget", map[string]any{"targetId": t.ID}, nil); err == nil {
+			closed++
+		}
+	}
+	if closed > 0 {
+		_ = b.call(ctx, "Target.activateTarget", map[string]any{"targetId": main}, nil)
+	}
+	return closed, nil
 }
 
 // Cookies mengambil cookie dari browser context login, hanya untuk domain
@@ -231,5 +276,8 @@ func matchDomain(host string, domains []string) (exact, ok bool) {
 // Dispose menutup browser context login: browser melupakan sesinya, supaya
 // sesi itu hanya dipakai (dan diperbarui) oleh middleware.
 func (b *Browser) Dispose(ctx context.Context, contextID string) error {
+	b.mu.Lock()
+	delete(b.main, contextID)
+	b.mu.Unlock()
 	return b.call(ctx, "Target.disposeBrowserContext", map[string]any{"browserContextId": contextID}, nil)
 }
