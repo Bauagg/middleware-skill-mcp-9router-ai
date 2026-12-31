@@ -183,6 +183,7 @@ func (b *Browser) StartLogin(ctx context.Context, loginURL string) (string, erro
 		return "", err
 	}
 	_ = b.call(ctx, "Target.activateTarget", map[string]any{"targetId": t.ID}, nil)
+	b.fullscreen(ctx, t.ID)
 	b.mu.Lock()
 	if b.main == nil {
 		b.main = map[string]string{}
@@ -227,7 +228,30 @@ func (b *Browser) CloseStrayTabs(ctx context.Context, contextID string) (int, er
 	if closed > 0 {
 		_ = b.call(ctx, "Target.activateTarget", map[string]any{"targetId": main}, nil)
 	}
+	// layar penuh lagi bila user keluar dengan F11/Esc
+	b.fullscreen(ctx, main)
 	return closed, nil
+}
+
+// fullscreen membuat jendela tab ini layar penuh: bilah tab, bilah alamat, dan
+// menu tidak tampil, jadi user tidak bisa membuka tab baru atau mengetik
+// alamat lain. Gagal diabaikan (layar tetap bisa dipakai, hanya dengan bilah).
+func (b *Browser) fullscreen(ctx context.Context, targetID string) {
+	var w struct {
+		ID     int `json:"windowId"`
+		Bounds struct {
+			State string `json:"windowState"`
+		} `json:"bounds"`
+	}
+	if err := b.call(ctx, "Browser.getWindowForTarget", map[string]any{"targetId": targetID}, &w); err != nil || w.ID == 0 {
+		return
+	}
+	if w.Bounds.State == "fullscreen" {
+		return
+	}
+	_ = b.call(ctx, "Browser.setWindowBounds", map[string]any{
+		"windowId": w.ID, "bounds": map[string]any{"windowState": "fullscreen"},
+	}, nil)
 }
 
 // Cookies mengambil cookie dari browser context login, hanya untuk domain

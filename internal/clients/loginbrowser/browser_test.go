@@ -14,8 +14,9 @@ import (
 
 // fakeCDP meniru DevTools Chromium secukupnya untuk tes tab.
 type fakeCDP struct {
-	mu     sync.Mutex
-	closed []string
+	mu         sync.Mutex
+	closed     []string
+	fullscreen int
 }
 
 func (f *fakeCDP) serve(t *testing.T) func() {
@@ -53,6 +54,12 @@ func (f *fakeCDP) serve(t *testing.T) func() {
 				{"targetId": "other", "type": "page", "browserContextId": "ctx2"},
 				{"targetId": "sw", "type": "service_worker", "browserContextId": "ctx"},
 			}}
+		case "Browser.getWindowForTarget":
+			result = map[string]any{"windowId": 7, "bounds": map[string]any{"windowState": "normal"}}
+		case "Browser.setWindowBounds":
+			f.mu.Lock()
+			f.fullscreen++
+			f.mu.Unlock()
 		case "Target.closeTarget":
 			f.mu.Lock()
 			f.closed = append(f.closed, req.Params["targetId"].(string))
@@ -78,5 +85,8 @@ func TestCloseStrayTabs(t *testing.T) {
 	defer f.mu.Unlock()
 	if n != 1 || len(f.closed) != 1 || f.closed[0] != "ctrlT" {
 		t.Fatalf("ditutup %v (n=%d); mau hanya tab Ctrl+T", f.closed, n)
+	}
+	if f.fullscreen != 1 {
+		t.Fatalf("jendela login tidak dibuat layar penuh lagi (%d)", f.fullscreen)
 	}
 }
