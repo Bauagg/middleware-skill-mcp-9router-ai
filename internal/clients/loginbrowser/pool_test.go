@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -244,5 +245,57 @@ func TestDockerPoolWarmSpare(t *testing.T) {
 	defer p.mu.Unlock()
 	if len(p.spares) != 1 {
 		t.Fatalf("cadangan baru tidak dinyalakan sesudah login selesai: %d", len(p.spares))
+	}
+}
+
+func TestDockerPoolWaitsForWarmingSpare(t *testing.T) {
+	f := newFake()
+	p := newTestPool(f, 3, writeMem(t, 900))
+	p.opt.Warm = 1
+	p.opt.StartTimeout = 5 * time.Second
+	gate := make(chan struct{})
+	p.ready = func(ctx context.Context, _ *Browser) bool {
+		select {
+		case <-gate:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	ctx := context.Background()
+
+	// cadangan sedang dinyalakan (mis. sesudah user membatalkan login)
+	go p.Refill(ctx)
+	deadline := time.Now().Add(time.Second)
+	for {
+		p.mu.Lock()
+		w := p.warming
+		p.mu.Unlock()
+		if w == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	done := make(chan *Browser, 1)
+	go func() {
+		b, err := p.Acquire(ctx, "user1")
+		if err != nil {
+			t.Error(err)
+		}
+		done <- b
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(gate) // cadangan siap
+	b := <-done
+
+	f.mu.Lock()
+	n := len(f.created)
+	f.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("login baru menyalakan Chromium kedua padahal cadangan sedang dinyalakan: %d container", n)
+	}
+	if b == nil || !strings.Contains(b.name, "warm-") {
+		t.Fatalf("login tidak memakai cadangan yang baru siap: %+v", b)
 	}
 }

@@ -159,6 +159,18 @@ func (p *dockerPool) roomLocked() error {
 
 func (p *dockerPool) Acquire(ctx context.Context, id string) (*Browser, error) {
 	p.mu.Lock()
+	// Cadangan sedang dinyalakan (mis. user baru membatalkan login dan langsung
+	// mencoba lagi): tunggu cadangan itu, jangan menyalakan Chromium kedua yang
+	// berebut CPU dengannya.
+	for len(p.spares) == 0 && p.warming > 0 {
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+		p.mu.Lock()
+	}
 	// cadangan yang sudah hangat: layar login langsung siap
 	if len(p.spares) > 0 {
 		key := p.spares[0]

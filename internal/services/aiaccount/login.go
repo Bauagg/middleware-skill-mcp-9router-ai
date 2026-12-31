@@ -431,6 +431,11 @@ func (s *Service) storeLogin(ctx context.Context, ls *loginSession, name string)
 	if !cookies.HasAny(got, p.Info.SessionCookies) {
 		return nil, errNotLoggedIn
 	}
+	// Sesi sudah diambil: browser per user langsung dihapus (dan cadangan
+	// disiapkan lagi) tanpa menunggu akun selesai dicek, yang bisa makan waktu.
+	if pool := s.loginPool(); !pool.Shared() {
+		pool.Release(ctx, ls.id, browser)
+	}
 	raw, _ := json.Marshal(got)
 	c := string(raw)
 	if ls.accountID != "" {
