@@ -34,7 +34,7 @@ const (
 
 // batas browser login disiapkan (container dibuat + Chromium menyala +
 // halaman login dibuka) di VPS yang sedang sibuk
-const loginStartTimeout = 2 * time.Minute
+const loginStartTimeout = 3 * time.Minute
 
 // batas layar login (WebSocket noVNC) menunggu browser selesai disiapkan.
 // Di bawah batas proxy di depannya (Nginx: 60 detik) supaya jawabannya jelas.
@@ -44,8 +44,10 @@ const vncReadyWait = 55 * time.Second
 // ditutup cepat supaya browsernya tidak memakan RAM/CPU: FE memantau status
 // tiap 2 detik dan layar login tersambung terus selama dialog terbuka.
 const (
-	loginIdleTimeout = 20 * time.Second // tanpa layar tersambung dan tanpa pantauan status
-	loginNoScreen    = time.Minute      // layar tidak tersambung (lagi) walau status masih dipantau
+	// tanpa layar tersambung dan tanpa pantauan status; cukup longgar supaya login
+	// tidak ditutup saat VPS sesaat macet dan permintaan status FE tertahan
+	loginIdleTimeout = 45 * time.Second
+	loginNoScreen    = time.Minute // layar tidak tersambung (lagi) walau status masih dipantau
 	loginReapEvery   = 5 * time.Second
 )
 
@@ -222,7 +224,9 @@ func (s *Service) StartLogin(ctx context.Context, in StartLoginInput) (*LoginVie
 // provider di dalamnya. Bila login sudah dibatalkan/diganti saat browser selesai
 // disiapkan, browsernya langsung dibereskan.
 func (s *Service) prepareLogin(ctx context.Context, ls *loginSession, loginURL string) error {
-	defer close(ls.ready)
+	var once sync.Once
+	screenReady := func() { once.Do(func() { close(ls.ready) }) }
+	defer screenReady() // gagal: layar yang menunggu langsung dilepas
 	pool := s.loginPool()
 	start := time.Now()
 	browser, err := pool.Acquire(ctx, ls.id)
@@ -236,6 +240,17 @@ func (s *Service) prepareLogin(ctx context.Context, ls *loginSession, loginURL s
 		}
 		logger.Warn("browser login gagal disiapkan", zap.String("login", ls.id), zap.Duration("lama", time.Since(start)), zap.Error(err))
 		return apperror.NewBadRequest(err.Error())
+	}
+	// Layar (VNC) boleh tersambung begitu container browser siap, jadi user
+	// melihat halaman login dimuat. Di VPS kecil membuka halaman pertama bisa
+	// makan puluhan detik; kalau layar baru dilepas sesudahnya, layar FE
+	// keburu menyerah (vncReadyWait) dan user melihat "layar login terputus".
+	if !pool.Shared() {
+		s.logins.mu.Lock()
+		ls.browser = browser
+		ls.lastScreen = time.Now()
+		s.logins.mu.Unlock()
+		screenReady()
 	}
 	contextID, err := browser.StartLogin(ctx, loginURL)
 	if err != nil {
@@ -298,6 +313,10 @@ func (s *Service) watchLogin(ls *loginSession, p *Provider) {
 			return
 		}
 		got, err := browser.Cookies(ctx, contextID, p.Info.CookieDomains)
+		// tab baru yang dibuka user (Ctrl+T/Ctrl+N) ditutup: layar hanya untuk login
+		if n, _ := browser.CloseStrayTabs(ctx, contextID); n > 0 {
+			logger.Info("tab tambahan di browser login ditutup", zap.String("login", ls.id), zap.Int("jumlah", n))
+		}
 		cancel()
 		if err != nil || !cookies.HasAny(got, p.Info.SessionCookies) {
 			continue // belum login (atau DevTools sesaat tidak menjawab)
@@ -413,6 +432,11 @@ func (s *Service) storeLogin(ctx context.Context, ls *loginSession, name string)
 	}
 	if !cookies.HasAny(got, p.Info.SessionCookies) {
 		return nil, errNotLoggedIn
+	}
+	// Sesi sudah diambil: browser per user langsung dihapus (dan cadangan
+	// disiapkan lagi) tanpa menunggu akun selesai dicek, yang bisa makan waktu.
+	if pool := s.loginPool(); !pool.Shared() {
+		pool.Release(ctx, ls.id, browser)
 	}
 	raw, _ := json.Marshal(got)
 	c := string(raw)

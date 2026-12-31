@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ type fakeDocker struct {
 	created map[string]clients.ContainerSpec // nama -> spec
 	extra   []clients.ContainerInfo          // container lain di daftar (sisa restart)
 	removed []string
+	starts  int
 }
 
 func newFake() *fakeDocker { return &fakeDocker{created: map[string]clients.ContainerSpec{}} }
@@ -27,8 +29,13 @@ func (f *fakeDocker) Create(_ context.Context, s clients.ContainerSpec) (string,
 	f.created[s.Name] = s
 	return s.Name, nil
 }
-func (f *fakeDocker) Start(context.Context, string) error { return nil }
-func (f *fakeDocker) Ping(context.Context) error          { return nil }
+func (f *fakeDocker) Start(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.starts++
+	return nil
+}
+func (f *fakeDocker) Ping(context.Context) error { return nil }
 func (f *fakeDocker) Remove(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -213,7 +220,23 @@ func TestDockerPoolWarmSpare(t *testing.T) {
 	if b.name != spare {
 		t.Fatalf("login tidak memakai cadangan hangat: %s, mau %s", b.name, spare)
 	}
-	// cadangan baru dinyalakan di latar
+	// selama user1 login, cadangan baru belum dinyalakan (CPU dipakai layar user1)
+	p.Refill(ctx)
+	p.mu.Lock()
+	if len(p.spares) != 0 || p.warming != 0 {
+		t.Fatalf("cadangan dinyalakan saat ada yang login: spares=%d warming=%d", len(p.spares), p.warming)
+	}
+	p.mu.Unlock()
+
+	// reap tidak menyentuh cadangan maupun browser user1
+	if n, _ := p.Reap(ctx); n != 0 {
+		t.Fatalf("reap menghapus %d container yang dipakai", n)
+	}
+	p.Release(ctx, "user1", b)
+	if _, ok := f.created[spare]; ok {
+		t.Fatal("browser user1 (bekas cadangan) tidak dihapus sesudah selesai")
+	}
+	// login selesai: cadangan baru dinyalakan di latar
 	deadline := time.Now().Add(time.Second)
 	for {
 		p.mu.Lock()
@@ -225,17 +248,80 @@ func TestDockerPoolWarmSpare(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if len(p.spares) != 1 {
-		t.Fatalf("cadangan baru tidak dinyalakan: %d", len(p.spares))
+		t.Fatalf("cadangan baru tidak dinyalakan sesudah login selesai: %d", len(p.spares))
 	}
-	p.mu.Unlock()
+}
 
-	// reap tidak menyentuh cadangan maupun browser user1
-	if n, _ := p.Reap(ctx); n != 0 {
-		t.Fatalf("reap menghapus %d container yang dipakai", n)
+func TestDockerPoolWaitsForWarmingSpare(t *testing.T) {
+	f := newFake()
+	p := newTestPool(f, 3, writeMem(t, 900))
+	p.opt.Warm = 1
+	p.opt.StartTimeout = 5 * time.Second
+	gate := make(chan struct{})
+	p.ready = func(ctx context.Context, _ *Browser) bool {
+		select {
+		case <-gate:
+			return true
+		case <-ctx.Done():
+			return false
+		}
 	}
-	p.Release(ctx, "user1", b)
-	if _, ok := f.created[spare]; ok {
-		t.Fatal("browser user1 (bekas cadangan) tidak dihapus sesudah selesai")
+	ctx := context.Background()
+
+	// cadangan sedang dinyalakan (mis. sesudah user membatalkan login)
+	go p.Refill(ctx)
+	deadline := time.Now().Add(time.Second)
+	for {
+		p.mu.Lock()
+		w := p.warming
+		p.mu.Unlock()
+		if w == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	done := make(chan *Browser, 1)
+	go func() {
+		b, err := p.Acquire(ctx, "user1")
+		if err != nil {
+			t.Error(err)
+		}
+		done <- b
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(gate) // cadangan siap
+	b := <-done
+
+	f.mu.Lock()
+	n := len(f.created)
+	f.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("login baru menyalakan Chromium kedua padahal cadangan sedang dinyalakan: %d container", n)
+	}
+	if b == nil || !strings.Contains(b.name, "warm-") {
+		t.Fatalf("login tidak memakai cadangan yang baru siap: %+v", b)
+	}
+}
+
+func TestDockerPoolRefillBacksOffAfterFailure(t *testing.T) {
+	f := newFake()
+	p := newTestPool(f, 3, writeMem(t, 900))
+	p.opt.Warm = 1
+	p.opt.StartTimeout = 50 * time.Millisecond
+	p.ready = func(context.Context, *Browser) bool { return false } // tidak pernah siap
+	ctx := context.Background()
+
+	p.Refill(ctx)
+	f.mu.Lock()
+	first := f.starts
+	f.mu.Unlock()
+	p.Refill(ctx) // langsung lagi: harus menunggu jeda
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if first != 1 || f.starts != 1 {
+		t.Fatalf("cadangan yang gagal dicoba lagi tanpa jeda: %d lalu %d percobaan", first, f.starts)
 	}
 }

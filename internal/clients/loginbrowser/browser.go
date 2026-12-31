@@ -27,6 +27,10 @@ const (
 	vncPort    = 6090            // websockify untuk noVNC
 )
 
+// cdpCallTimeout: batas satu perintah DevTools. Chromium yang baru menyala di
+// VPS kecil bisa diam puluhan detik saat membuka halaman pertama.
+const cdpCallTimeout = 45 * time.Second
+
 // ErrBrowserDown berarti container browser login tidak berjalan.
 var ErrBrowserDown = errors.New("browser login belum berjalan: jalankan service login-browser (docker compose up -d login-browser)")
 
@@ -37,9 +41,23 @@ type Browser struct {
 	name     string // nama container (di-resolve lewat DNS Docker)
 	fallback bool   // tidak ter-resolve = 127.0.0.1 (middleware lewat go run di laptop)
 
-	mu sync.Mutex
-	ip string // hasil resolve terakhir; dikosongkan bila DevTools tidak menjawab
+	mu   sync.Mutex
+	ip   string            // hasil resolve terakhir; dikosongkan bila DevTools tidak menjawab
+	main map[string]string // browser context -> tab halaman login
+	// tab login -> kapan terakhir dimuat ulang karena halaman error, dan berapa kali
+	reloaded map[string]reloadState
 }
+
+type reloadState struct {
+	at    time.Time
+	count int
+}
+
+// Batas muat ulang otomatis halaman login yang gagal terbuka.
+const (
+	reloadGap = 5 * time.Second
+	reloadMax = 20
+)
 
 // NewShared membuat Browser untuk browser login bersama (service
 // login-browser). Di Docker, middleware menjangkaunya lewat nama service; saat
@@ -125,7 +143,7 @@ func (b *Browser) call(ctx context.Context, method string, params, out any) erro
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, cdpCallTimeout)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
@@ -182,7 +200,171 @@ func (b *Browser) StartLogin(ctx context.Context, loginURL string) (string, erro
 		return "", err
 	}
 	_ = b.call(ctx, "Target.activateTarget", map[string]any{"targetId": t.ID}, nil)
+	b.fullscreen(ctx, t.ID)
+	b.mu.Lock()
+	if b.main == nil {
+		b.main = map[string]string{}
+	}
+	b.main[bc.ID] = t.ID
+	b.mu.Unlock()
 	return bc.ID, nil
+}
+
+// CloseStrayTabs menutup tab yang dibuka user sendiri di jendela login (Ctrl+T,
+// Ctrl+N, klik tengah), supaya layar login hanya berisi halaman login. Popup
+// yang dibuka halaman login (verifikasi Google, "Login dengan ...") punya
+// pembuka, jadi tetap dibiarkan. Mengembalikan jumlah tab yang ditutup.
+func (b *Browser) CloseStrayTabs(ctx context.Context, contextID string) (int, error) {
+	b.mu.Lock()
+	main := b.main[contextID]
+	b.mu.Unlock()
+	if main == "" {
+		return 0, nil
+	}
+	var r struct {
+		Infos []struct {
+			ID       string `json:"targetId"`
+			Type     string `json:"type"`
+			Opener   string `json:"openerId"`
+			Context  string `json:"browserContextId"`
+			Attached bool   `json:"attached"`
+		} `json:"targetInfos"`
+	}
+	if err := b.call(ctx, "Target.getTargets", map[string]any{}, &r); err != nil {
+		return 0, err
+	}
+	closed := 0
+	for _, t := range r.Infos {
+		if t.Type != "page" || t.Context != contextID || t.ID == main || t.Opener != "" {
+			continue
+		}
+		if err := b.call(ctx, "Target.closeTarget", map[string]any{"targetId": t.ID}, nil); err == nil {
+			closed++
+		}
+	}
+	if closed > 0 {
+		_ = b.call(ctx, "Target.activateTarget", map[string]any{"targetId": main}, nil)
+	}
+	// layar penuh lagi bila user keluar dengan F11/Esc
+	b.fullscreen(ctx, main)
+	b.reloadIfError(ctx, main)
+	return closed, nil
+}
+
+// reloadIfError memuat ulang tab login bila yang tampil halaman error Chrome
+// ("This site can't be reached"), misalnya karena koneksi putus sesaat saat
+// VPS sibuk menyalakan Chromium. Bilah alamat disembunyikan, jadi user tidak
+// bisa memuat ulang sendiri. Paling sering sekali per reloadGap, paling banyak
+// reloadMax kali per tab.
+func (b *Browser) reloadIfError(ctx context.Context, targetID string) {
+	b.mu.Lock()
+	st := b.reloaded[targetID]
+	b.mu.Unlock()
+	if st.count >= reloadMax || time.Since(st.at) < reloadGap {
+		return
+	}
+	var ev struct {
+		Result struct {
+			Value bool `json:"value"`
+		} `json:"result"`
+	}
+	if err := b.callTarget(ctx, targetID, "Runtime.evaluate", map[string]any{
+		"expression": `location.protocol === "chrome-error:"`, "returnByValue": true,
+	}, &ev); err != nil || !ev.Result.Value {
+		return
+	}
+	b.mu.Lock()
+	if b.reloaded == nil {
+		b.reloaded = map[string]reloadState{}
+	}
+	b.reloaded[targetID] = reloadState{at: time.Now(), count: st.count + 1}
+	b.mu.Unlock()
+	_ = b.callTarget(ctx, targetID, "Page.reload", map[string]any{"ignoreCache": true}, nil)
+}
+
+// callTarget menjalankan satu perintah DevTools di dalam satu tab: menempel
+// ke tab itu (sesi flatten) lalu mengirim perintahnya di sesi tersebut.
+func (b *Browser) callTarget(ctx context.Context, targetID, method string, params, out any) error {
+	wsURL, err := b.debuggerURL(ctx)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, cdpCallTimeout)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		return fmt.Errorf("DevTools tidak dapat dihubungi: %w", err)
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(16 << 20)
+
+	type reply struct {
+		ID     int             `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	send := func(msg map[string]any) (json.RawMessage, error) {
+		data, _ := json.Marshal(msg)
+		if err := conn.Write(ctx, websocket.MessageText, data); err != nil {
+			return nil, err
+		}
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("DevTools %v: %w", msg["method"], err)
+			}
+			var r reply
+			if json.Unmarshal(data, &r) != nil || r.ID != msg["id"] {
+				continue // event, bukan jawaban
+			}
+			if r.Error != nil {
+				return nil, fmt.Errorf("DevTools %v: %s", msg["method"], r.Error.Message)
+			}
+			return r.Result, nil
+		}
+	}
+	res, err := send(map[string]any{"id": 1, "method": "Target.attachToTarget",
+		"params": map[string]any{"targetId": targetID, "flatten": true}})
+	if err != nil {
+		return err
+	}
+	var at struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(res, &at); err != nil || at.SessionID == "" {
+		return fmt.Errorf("DevTools: tidak bisa menempel ke tab %s", targetID)
+	}
+	res, err = send(map[string]any{"id": 2, "sessionId": at.SessionID, "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	if out != nil {
+		return json.Unmarshal(res, out)
+	}
+	return nil
+}
+
+// fullscreen membuat jendela tab ini layar penuh: bilah tab, bilah alamat, dan
+// menu tidak tampil, jadi user tidak bisa membuka tab baru atau mengetik
+// alamat lain. Gagal diabaikan (layar tetap bisa dipakai, hanya dengan bilah).
+func (b *Browser) fullscreen(ctx context.Context, targetID string) {
+	var w struct {
+		ID     int `json:"windowId"`
+		Bounds struct {
+			State string `json:"windowState"`
+		} `json:"bounds"`
+	}
+	if err := b.call(ctx, "Browser.getWindowForTarget", map[string]any{"targetId": targetID}, &w); err != nil || w.ID == 0 {
+		return
+	}
+	if w.Bounds.State == "fullscreen" {
+		return
+	}
+	_ = b.call(ctx, "Browser.setWindowBounds", map[string]any{
+		"windowId": w.ID, "bounds": map[string]any{"windowState": "fullscreen"},
+	}, nil)
 }
 
 // Cookies mengambil cookie dari browser context login, hanya untuk domain
@@ -231,5 +413,9 @@ func matchDomain(host string, domains []string) (exact, ok bool) {
 // Dispose menutup browser context login: browser melupakan sesinya, supaya
 // sesi itu hanya dipakai (dan diperbarui) oleh middleware.
 func (b *Browser) Dispose(ctx context.Context, contextID string) error {
+	b.mu.Lock()
+	delete(b.reloaded, b.main[contextID])
+	delete(b.main, contextID)
+	b.mu.Unlock()
 	return b.call(ctx, "Target.disposeBrowserContext", map[string]any{"browserContextId": contextID}, nil)
 }

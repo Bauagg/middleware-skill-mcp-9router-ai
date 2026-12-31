@@ -39,6 +39,9 @@ websockify 127.0.0.1:6091 127.0.0.1:5900 >/tmp/websockify.log 2>&1 &
 socat "TCP4-LISTEN:6090,fork,reuseaddr${RANGE}" TCP:127.0.0.1:6091 &
 socat "TCP4-LISTEN:9333,fork,reuseaddr${RANGE}" TCP:127.0.0.1:9222 &
 
+# Jendela login dibuat layar penuh oleh middleware lewat DevTools (tanpa bilah
+# tab dan alamat); --kiosk tidak dipakai karena di VPS kecil membuat Chromium
+# tidak siap tepat waktu.
 # profil sementara: setiap login memakai browser context terpisah yang
 # langsung dibuang setelah sesinya diambil middleware (mode per user: seluruh
 # container dihapus)
