@@ -32,6 +32,10 @@ const (
 	loginSaveTimeout = time.Minute
 )
 
+// LoginMaxAge: browser login yang lebih tua dari ini pasti sudah tidak
+// dipakai (login kedaluwarsa + waktu menyimpan), jadi selalu dihapus.
+const LoginMaxAge = loginTTL + 5*time.Minute
+
 // Status login lewat browser.
 const (
 	LoginWaiting = "waiting" // menunggu user login di layar
@@ -68,6 +72,7 @@ type FinishLoginInput struct {
 
 type loginSession struct {
 	id, ticket, contextID string
+	browser               *loginbrowser.Browser
 	userID, role          string // yang membuka login; hanya dia yang boleh melihat/menyelesaikannya
 	providerID, accountID string
 	name                  string
@@ -79,20 +84,31 @@ type loginSession struct {
 	err     string
 }
 
-// logins menyimpan login yang sedang berjalan. Layar browser hanya satu,
-// jadi hanya satu login sekaligus: login baru dari user yang sama
-// menggantikan yang lama, user lain harus menunggu. Login yang sudah selesai
-// disimpan sebentar supaya FE bisa membaca hasilnya.
+// logins menyimpan login yang sedang berjalan. Pada mode Docker tiap login
+// mendapat browser (container) sendiri, jadi beberapa user bisa login
+// bersamaan; pada mode browser bersama (satu layar) hanya satu login sekaligus.
+// Satu user hanya punya satu login berjalan: login baru menggantikan yang lama.
+// Login yang sudah selesai disimpan sebentar supaya FE bisa membaca hasilnya.
 type logins struct {
-	browser loginbrowser.Browser
-	mu      sync.Mutex
-	current *loginSession
-	done    map[string]*loginSession
+	pool   loginbrowser.Pool
+	mu     sync.Mutex
+	active map[string]*loginSession // id login -> sedang berjalan
+	done   map[string]*loginSession
+}
+
+// SetLoginPool mengganti sumber browser login (bawaan: browser bersama).
+func (s *Service) SetLoginPool(p loginbrowser.Pool) { s.logins.pool = p }
+
+func (s *Service) loginPool() loginbrowser.Pool {
+	if s.logins.pool == nil {
+		s.logins.pool = loginbrowser.NewSharedPool()
+	}
+	return s.logins.pool
 }
 
 // LoginAvailable melaporkan apakah login lewat browser bisa dipakai.
 func (s *Service) LoginAvailable(ctx context.Context) bool {
-	return s.Enabled() && s.logins.browser.Available(ctx)
+	return s.Enabled() && s.loginPool().Available(ctx)
 }
 
 // StartLogin membuka halaman login provider di browser login. User login
@@ -131,27 +147,45 @@ func (s *Service) StartLogin(ctx context.Context, in StartLoginInput) (*LoginVie
 	if loginURL == "" {
 		loginURL = p.Info.LoginURL
 	}
-	s.logins.mu.Lock()
-	cur := s.logins.current
-	s.logins.mu.Unlock()
-	if cur != nil && cur.userID != user && time.Now().Before(cur.expires) {
+	pool := s.loginPool()
+	if pool.Shared() && s.otherUserLogin(user) {
 		return nil, apperror.NewConflict("browser login sedang dipakai user lain; coba lagi beberapa menit lagi")
 	}
-	s.cancelCurrentLogin(ctx)
+	// login lama user ini ditutup dulu, supaya browsernya tidak ikut memakan slot
+	s.cancelUserLogins(ctx, user, "")
 
-	contextID, err := s.logins.browser.StartLogin(ctx, loginURL)
+	id := randomHex(12)
+	browser, err := pool.Acquire(ctx, id)
 	if err != nil {
+		var full *loginbrowser.FullError
+		switch {
+		case errors.Is(err, loginbrowser.ErrBrowserDown):
+			return nil, apperror.NewBadRequest(err.Error())
+		case errors.As(err, &full), errors.Is(err, loginbrowser.ErrLowMemory):
+			return nil, apperror.NewConflict(err.Error())
+		}
+		logger.Warn("browser login gagal disiapkan", zap.Error(err))
+		return nil, apperror.NewBadRequest(err.Error())
+	}
+	contextID, err := browser.StartLogin(ctx, loginURL)
+	if err != nil {
+		pool.Release(ctx, id, browser)
 		if errors.Is(err, loginbrowser.ErrBrowserDown) {
 			return nil, apperror.NewBadRequest(err.Error())
 		}
 		return nil, err
 	}
-	ls := &loginSession{id: randomHex(12), ticket: randomHex(24), contextID: contextID,
+	ls := &loginSession{id: id, ticket: randomHex(24), contextID: contextID, browser: browser,
 		userID: user, role: userctx.Role(ctx), providerID: p.ID, accountID: in.AccountID,
 		name: strings.TrimSpace(in.Name), expires: time.Now().Add(loginTTL), state: LoginWaiting}
 	s.logins.mu.Lock()
-	s.logins.current = ls
+	if s.logins.active == nil {
+		s.logins.active = map[string]*loginSession{}
+	}
+	s.logins.active[ls.id] = ls
 	s.logins.mu.Unlock()
+	// login lain user ini yang dimulai bersamaan (dua klik cepat) ikut ditutup
+	s.cancelUserLogins(ctx, user, ls.id)
 	time.AfterFunc(loginTTL, func() { s.expireLogin(ls.id) })
 	go s.watchLogin(ls, p)
 
@@ -165,13 +199,13 @@ func (s *Service) watchLogin(ls *loginSession, p *Provider) {
 	defer t.Stop()
 	for range t.C {
 		s.logins.mu.Lock()
-		active := s.logins.current == ls && ls.state == LoginWaiting
+		active := s.logins.active[ls.id] == ls && ls.state == LoginWaiting
 		s.logins.mu.Unlock()
 		if !active || time.Now().After(ls.expires) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		got, err := s.logins.browser.Cookies(ctx, ls.contextID, p.Info.CookieDomains)
+		got, err := ls.browser.Cookies(ctx, ls.contextID, p.Info.CookieDomains)
 		cancel()
 		if err != nil || !cookies.HasAny(got, p.Info.SessionCookies) {
 			continue // belum login (atau DevTools sesaat tidak menjawab)
@@ -186,8 +220,8 @@ func (s *Service) watchLogin(ls *loginSession, p *Provider) {
 // tersimpan (beserta akunnya), atau gagal.
 func (s *Service) LoginStatus(ctx context.Context, loginID string) (*LoginView, error) {
 	s.logins.mu.Lock()
-	ls := s.logins.current
-	if ls == nil || ls.id != loginID {
+	ls := s.logins.active[loginID]
+	if ls == nil {
 		ls = s.logins.done[loginID]
 	}
 	s.logins.mu.Unlock()
@@ -271,7 +305,7 @@ func (s *Service) storeLogin(ctx context.Context, ls *loginSession, name string)
 	if err != nil {
 		return nil, err
 	}
-	got, err := s.logins.browser.Cookies(ctx, ls.contextID, p.Info.CookieDomains)
+	got, err := ls.browser.Cookies(ctx, ls.contextID, p.Info.CookieDomains)
 	if err != nil {
 		return nil, err
 	}
@@ -357,45 +391,81 @@ func (s *Service) CancelLogin(ctx context.Context, loginID string) error {
 
 // VNCAddr memeriksa tiket layar login dan mengembalikan alamat websockify.
 func (s *Service) VNCAddr(ctx context.Context, ticket string) (string, bool) {
-	s.logins.mu.Lock()
-	ls := s.logins.current
-	s.logins.mu.Unlock()
-	if ls == nil || time.Now().After(ls.expires) || subtle.ConstantTimeCompare([]byte(ls.ticket), []byte(ticket)) != 1 {
+	if ticket == "" {
 		return "", false
 	}
-	return s.logins.browser.VNCAddr(ctx), true
+	var found *loginSession
+	s.logins.mu.Lock()
+	for _, ls := range s.logins.active {
+		if subtle.ConstantTimeCompare([]byte(ls.ticket), []byte(ticket)) == 1 {
+			found = ls
+		}
+	}
+	s.logins.mu.Unlock()
+	if found == nil || time.Now().After(found.expires) {
+		return "", false
+	}
+	return found.browser.VNCAddr(ctx), true
 }
 
 func (s *Service) loginByID(ctx context.Context, id string) (*loginSession, error) {
 	s.logins.mu.Lock()
 	defer s.logins.mu.Unlock()
-	ls := s.logins.current
-	if ls == nil || ls.id != id || ls.userID != userctx.From(ctx) || time.Now().After(ls.expires) {
+	ls := s.logins.active[id]
+	if ls == nil || ls.userID != userctx.From(ctx) || time.Now().After(ls.expires) {
 		return nil, apperror.NewNotFound("sesi login tidak ditemukan atau kedaluwarsa: mulai login lagi")
 	}
 	return ls, nil
 }
 
+// endLogin menutup login: jendela login dibuang (browser bersama) atau
+// container browsernya dihapus (mode Docker), jadi cookie sesi itu tidak
+// tertinggal di browser mana pun. Aman dipanggil lebih dari sekali.
 func (s *Service) endLogin(ctx context.Context, ls *loginSession) {
 	s.logins.mu.Lock()
-	if s.logins.current == ls {
-		s.logins.current = nil
+	if s.logins.active[ls.id] != ls {
+		s.logins.mu.Unlock()
+		return // sudah ditutup
+	}
+	delete(s.logins.active, ls.id)
+	s.logins.mu.Unlock()
+	pool := s.loginPool()
+	if pool.Shared() {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		if err := ls.browser.Dispose(dctx, ls.contextID); err != nil {
+			logger.Warn("tutup jendela login gagal", zap.Error(err))
+		}
+		cancel()
+	}
+	pool.Release(ctx, ls.id, ls.browser)
+}
+
+// cancelUserLogins menutup login user ini yang masih menunggu, kecuali keep.
+// Login yang sedang disimpan dibiarkan selesai.
+func (s *Service) cancelUserLogins(ctx context.Context, user, keep string) {
+	var old []*loginSession
+	s.logins.mu.Lock()
+	for id, ls := range s.logins.active {
+		if ls.userID == user && id != keep && ls.state != LoginSaving {
+			old = append(old, ls)
+		}
 	}
 	s.logins.mu.Unlock()
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	if err := s.logins.browser.Dispose(dctx, ls.contextID); err != nil {
-		logger.Warn("tutup jendela login gagal", zap.Error(err))
+	for _, ls := range old {
+		s.endLogin(ctx, ls)
 	}
 }
 
-func (s *Service) cancelCurrentLogin(ctx context.Context) {
+// otherUserLogin melaporkan apakah user lain sedang memakai browser bersama.
+func (s *Service) otherUserLogin(user string) bool {
 	s.logins.mu.Lock()
-	ls := s.logins.current
-	s.logins.mu.Unlock()
-	if ls != nil {
-		s.endLogin(ctx, ls)
+	defer s.logins.mu.Unlock()
+	for _, ls := range s.logins.active {
+		if ls.userID != user && time.Now().Before(ls.expires) {
+			return true
+		}
 	}
+	return false
 }
 
 func (s *Service) expireLogin(id string) {
@@ -408,10 +478,10 @@ func (s *Service) expireLogin(id string) {
 func (s *Service) loginByIDAny(id string) (*loginSession, error) {
 	s.logins.mu.Lock()
 	defer s.logins.mu.Unlock()
-	if s.logins.current == nil || s.logins.current.id != id {
-		return nil, errors.New("tidak ada")
+	if ls := s.logins.active[id]; ls != nil {
+		return ls, nil
 	}
-	return s.logins.current, nil
+	return nil, errors.New("tidak ada")
 }
 
 func randomHex(n int) string {

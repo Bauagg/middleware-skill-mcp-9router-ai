@@ -146,8 +146,8 @@ Setiap run: `gofmt` + `go vet` + `go build`, build 3 image ke GHCR (`middleware-
 |---|---|
 | `middleware` | aplikasi ini (network `proxy-net` untuk Nginx Proxy Manager, `data-net` untuk Postgres/Redis) |
 | `searxng` | mesin pencari untuk tool `web_search` |
-| `docker-proxy` | proxy Docker API yang hanya membuka urusan container, untuk pasang MCP dari GitHub |
-| `login-browser` | browser login akun AI (layar tampil di FE lewat noVNC) |
+| `docker-proxy` | proxy Docker API yang hanya membuka urusan container, untuk pasang MCP dari GitHub dan browser login per user |
+| `login-browser` | hanya menyiapkan image browser login akun AI, lalu selesai. Middleware membuat satu container browser per login (layar tampil di FE lewat noVNC) dan menghapusnya sesudah login selesai, dibatalkan, atau kedaluwarsa; beberapa user bisa login bersamaan, maksimal `LOGIN_BROWSER_MAX` dan selama RAM server tersedia minimal `LOGIN_BROWSER_MIN_FREE_MB` |
 | `mcp-runner` | hanya menyiapkan image runner MCP, lalu selesai |
 
 Di laptop (middleware lewat `go run`): `docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build login-browser searxng`.
