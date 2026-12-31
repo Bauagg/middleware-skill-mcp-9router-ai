@@ -72,6 +72,9 @@ type Containers interface {
 	Ping(ctx context.Context) error
 }
 
+// refillBackoff: jeda sebelum mencoba menyalakan cadangan lagi sesudah gagal.
+const refillBackoff = 10 * time.Minute
+
 // LabelKey menandai container browser login; nilainya awalan nama container,
 // jadi dev dan prod di satu VPS hanya membereskan miliknya sendiri.
 const LabelKey = "middleware-skill-ai.login-browser"
@@ -108,6 +111,8 @@ type dockerPool struct {
 	running map[string]*slot // id sesi (atau "warm-..." untuk cadangan) -> container
 	spares  []string         // kunci cadangan yang sudah siap, terlama dulu
 	warming int              // cadangan yang sedang dinyalakan
+	// refillPause: cadangan tidak dinyalakan sebelum waktu ini (sesudah gagal)
+	refillPause time.Time
 
 	memInfo string                                     // file meminfo (diganti di tes)
 	ready   func(ctx context.Context, b *Browser) bool // browser siap menerima DevTools (diganti di tes)
@@ -211,7 +216,7 @@ func (p *dockerPool) Refill(ctx context.Context) {
 	// cadangan baru dinyalakan saat tidak ada yang sedang login: menyalakan
 	// Chromium membuat CPU VPS kecil penuh, dan itu memperlambat layar login
 	// user yang sedang berjalan. Dipanggil lagi saat login selesai dan tiap menit.
-	if len(p.spares)+p.warming >= p.opt.Warm || p.inUseLocked() || p.roomLocked() != nil {
+	if len(p.spares)+p.warming >= p.opt.Warm || p.inUseLocked() || time.Now().Before(p.refillPause) || p.roomLocked() != nil {
 		p.mu.Unlock()
 		return
 	}
@@ -229,6 +234,12 @@ func (p *dockerPool) Refill(ctx context.Context) {
 	s := p.running[key]
 	if err != nil || s == nil {
 		delete(p.running, key)
+		if err != nil {
+			// gagal menyala (biasanya VPS sedang penuh): jangan langsung mencoba
+			// lagi tiap menit, itu membuat VPS makin macet
+			p.refillPause = time.Now().Add(refillBackoff)
+			logger.Warn("cadangan browser login gagal menyala, dicoba lagi nanti", zap.Duration("jeda", refillBackoff), zap.Error(err))
+		}
 		p.mu.Unlock()
 		_ = p.d.Remove(sctx, p.name(key))
 		return
