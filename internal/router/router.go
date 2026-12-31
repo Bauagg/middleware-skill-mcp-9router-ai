@@ -342,6 +342,7 @@ func newLoginPool(cfg *config.Config) loginbrowser.Pool {
 		MinFreeMB:    int64(cfg.MCP.LoginBrowserMinFreeMB),
 		StartTimeout: cfg.MCP.LoginBrowserStartTimeout,
 		MaxAge:       aiaccount.LoginMaxAge,
+		Warm:         cfg.MCP.LoginBrowserWarm,
 	})
 	// browser yang tertinggal (middleware restart di tengah login) dibuang saat
 	// start, lalu dicek tiap menit
@@ -355,12 +356,16 @@ func newLoginPool(cfg *config.Config) loginbrowser.Pool {
 					logger.Info("browser login tertinggal dihapus", zap.Int("jumlah", n))
 				}
 				cancel()
+				// cadangan hangat (LOGIN_BROWSER_WARM) dinyalakan lagi bila belum ada
+				if w, ok := pool.(loginbrowser.Warmer); ok {
+					w.Refill(context.Background())
+				}
 				time.Sleep(time.Minute)
 			}
 		}()
 	}
 	logger.Info("browser login: satu container per login",
-		zap.String("image", cfg.MCP.LoginBrowserImage), zap.Int("max", cfg.MCP.LoginBrowserMax))
+		zap.String("image", cfg.MCP.LoginBrowserImage), zap.Int("max", cfg.MCP.LoginBrowserMax), zap.Int("cadangan", cfg.MCP.LoginBrowserWarm))
 	return pool
 }
 

@@ -3,6 +3,8 @@ package loginbrowser
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -92,6 +94,7 @@ type DockerOptions struct {
 	MinFreeMB    int64         // memori tersedia server minimal untuk membuka browser baru
 	StartTimeout time.Duration // batas container siap menerima DevTools
 	MaxAge       time.Duration // container lebih tua dari ini selalu dihapus (sesi yang tertinggal)
+	Warm         int           // cadangan hangat yang disiapkan lebih dulu (0 = tidak ada)
 }
 
 type dockerPool struct {
@@ -99,10 +102,18 @@ type dockerPool struct {
 	opt DockerOptions
 
 	mu      sync.Mutex
-	running map[string]time.Time // id sesi -> dibuat
+	running map[string]*slot // id sesi (atau "warm-..." untuk cadangan) -> container
+	spares  []string         // kunci cadangan yang sudah siap, terlama dulu
+	warming int              // cadangan yang sedang dinyalakan
 
 	memInfo string                                     // file meminfo (diganti di tes)
 	ready   func(ctx context.Context, b *Browser) bool // browser siap menerima DevTools (diganti di tes)
+}
+
+type slot struct {
+	name    string
+	created time.Time
+	b       *Browser // nil selama masih dinyalakan
 }
 
 // NewDockerPool membuat browser login per sesi lewat Docker API.
@@ -113,7 +124,10 @@ func NewDockerPool(d Containers, opt DockerOptions) Pool {
 	if opt.StartTimeout <= 0 {
 		opt.StartTimeout = time.Minute
 	}
-	return &dockerPool{d: d, opt: opt, running: map[string]time.Time{}, memInfo: "/proc/meminfo",
+	if opt.Warm < 0 {
+		opt.Warm = 0
+	}
+	return &dockerPool{d: d, opt: opt, running: map[string]*slot{}, memInfo: "/proc/meminfo",
 		ready: func(ctx context.Context, b *Browser) bool { return b.Available(ctx) }}
 }
 
@@ -129,29 +143,86 @@ func (p *dockerPool) name(id string) string { return p.opt.Prefix + id }
 
 func (p *dockerPool) label() string { return LabelKey + "=" + p.opt.Prefix }
 
-func (p *dockerPool) Acquire(ctx context.Context, id string) (*Browser, error) {
-	p.mu.Lock()
+// roomLocked: masih ada slot dan memori untuk satu browser lagi (p.mu dipegang).
+func (p *dockerPool) roomLocked() error {
 	if n := len(p.running); n >= p.opt.Max {
-		p.mu.Unlock()
-		return nil, &FullError{Used: n, Max: p.opt.Max}
+		return &FullError{Used: n, Max: p.opt.Max}
 	}
 	if free, ok := memAvailableMB(p.memInfo); ok && free < p.opt.MinFreeMB {
-		p.mu.Unlock()
-		return nil, ErrLowMemory
+		return ErrLowMemory
 	}
-	p.running[id] = time.Now() // slot dipesan sebelum container dibuat
+	return nil
+}
+
+func (p *dockerPool) Acquire(ctx context.Context, id string) (*Browser, error) {
+	p.mu.Lock()
+	// cadangan yang sudah hangat: layar login langsung siap
+	if len(p.spares) > 0 {
+		key := p.spares[0]
+		p.spares = p.spares[1:]
+		s := p.running[key]
+		delete(p.running, key)
+		p.running[id] = s
+		p.mu.Unlock()
+		go p.Refill(context.Background())
+		return s.b, nil
+	}
+	if err := p.roomLocked(); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	p.running[id] = &slot{name: p.name(id), created: time.Now()} // slot dipesan sebelum container dibuat
 	p.mu.Unlock()
 
-	b, err := p.start(ctx, id)
+	b, err := p.start(ctx, p.name(id))
 	if err != nil {
 		p.Release(context.WithoutCancel(ctx), id, nil)
 		return nil, err
 	}
+	p.mu.Lock()
+	if s := p.running[id]; s != nil {
+		s.b = b
+	}
+	p.mu.Unlock()
+	go p.Refill(context.Background())
 	return b, nil
 }
 
-func (p *dockerPool) start(ctx context.Context, id string) (*Browser, error) {
-	name := p.name(id)
+// Refill menyalakan cadangan hangat sampai sejumlah DockerOptions.Warm, selama
+// slot dan memori masih cukup. Aman dipanggil kapan saja.
+func (p *dockerPool) Refill(ctx context.Context) {
+	if p.opt.Warm == 0 {
+		return
+	}
+	p.mu.Lock()
+	if len(p.spares)+p.warming >= p.opt.Warm || p.roomLocked() != nil {
+		p.mu.Unlock()
+		return
+	}
+	key := "warm-" + randomID()
+	p.running[key] = &slot{name: p.name(key), created: time.Now()}
+	p.warming++
+	p.mu.Unlock()
+
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.opt.StartTimeout+time.Minute)
+	defer cancel()
+	b, err := p.start(sctx, p.name(key))
+
+	p.mu.Lock()
+	p.warming--
+	s := p.running[key]
+	if err != nil || s == nil {
+		delete(p.running, key)
+		p.mu.Unlock()
+		_ = p.d.Remove(sctx, p.name(key))
+		return
+	}
+	s.b = b
+	p.spares = append(p.spares, key)
+	p.mu.Unlock()
+}
+
+func (p *dockerPool) start(ctx context.Context, name string) (*Browser, error) {
 	_ = p.d.Remove(ctx, name) // sisa dengan nama sama (hampir mustahil, id acak)
 	cid, err := p.d.Create(ctx, clients.ContainerSpec{
 		Name:      name,
@@ -186,18 +257,25 @@ func (p *dockerPool) start(ctx context.Context, id string) (*Browser, error) {
 	}
 }
 
+// Release menghapus container browser sesi id, langsung (tanpa menunggu
+// Chromium berhenti), lalu melepas slotnya.
 func (p *dockerPool) Release(ctx context.Context, id string, _ *Browser) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	_ = p.d.Remove(ctx, p.name(id))
 	p.mu.Lock()
+	name := p.name(id)
+	if s := p.running[id]; s != nil {
+		name = s.name
+	}
 	delete(p.running, id)
 	p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	_ = p.d.Remove(ctx, name)
 }
 
 // Reap menghapus container browser login milik environment ini yang tidak
 // dipakai sesi mana pun (tertinggal sesudah middleware restart), atau yang
-// lebih tua dari MaxAge. Mengembalikan jumlah yang dihapus.
+// lebih tua dari MaxAge (cadangan hangat tidak dihitung umurnya). Mengembalikan
+// jumlah yang dihapus.
 func (p *dockerPool) Reap(ctx context.Context) (int, error) {
 	rows, err := p.d.List(ctx, p.label())
 	if err != nil {
@@ -205,32 +283,52 @@ func (p *dockerPool) Reap(ctx context.Context) (int, error) {
 	}
 	removed := 0
 	for _, c := range rows {
-		id, ok := strings.CutPrefix(c.Name, p.opt.Prefix)
-		if !ok || c.Labels[LabelKey] != p.opt.Prefix {
+		if !strings.HasPrefix(c.Name, p.opt.Prefix) || c.Labels[LabelKey] != p.opt.Prefix {
 			continue
 		}
 		p.mu.Lock()
-		_, active := p.running[id]
+		key, spare := "", false
+		for k, s := range p.running {
+			if s.name == c.Name {
+				key = k
+			}
+		}
+		for _, k := range p.spares {
+			if k == key {
+				spare = true
+			}
+		}
 		p.mu.Unlock()
-		old := p.opt.MaxAge > 0 && time.Since(c.Created) > p.opt.MaxAge
-		if active && !old {
+		old := !spare && p.opt.MaxAge > 0 && time.Since(c.Created) > p.opt.MaxAge
+		if key != "" && !old {
 			continue
 		}
 		if err := p.d.Remove(ctx, c.ID); err == nil {
 			removed++
 		}
-		if active {
+		if key != "" {
 			p.mu.Lock()
-			delete(p.running, id)
+			delete(p.running, key)
 			p.mu.Unlock()
 		}
 	}
 	return removed, nil
 }
 
+func randomID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
 // Reaper dipenuhi pool yang perlu dibersihkan berkala.
 type Reaper interface {
 	Reap(ctx context.Context) (int, error)
+}
+
+// Warmer dipenuhi pool yang bisa menyiapkan browser cadangan.
+type Warmer interface {
+	Refill(ctx context.Context)
 }
 
 // memAvailableMB membaca MemAvailable dari /proc/meminfo (di container berisi

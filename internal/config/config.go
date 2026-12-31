@@ -202,6 +202,7 @@ type MCPConfig struct {
 	LoginBrowserMemoryMB     int           // LOGIN_BROWSER_MEMORY_MB: batas memori per browser
 	LoginBrowserMinFreeMB    int           // LOGIN_BROWSER_MIN_FREE_MB: memori tersedia server minimal untuk membuka browser baru
 	LoginBrowserStartTimeout time.Duration // LOGIN_BROWSER_START_TIMEOUT: batas browser siap
+	LoginBrowserWarm         int           // LOGIN_BROWSER_WARM: cadangan hangat (0 = tidak ada)
 }
 
 // ImageConfig berisi pengaturan pembuat gambar lewat chat (tool generate_image).
@@ -580,6 +581,12 @@ func loadMCPConfig() (MCPConfig, error) {
 	}
 	if c.LoginBrowserStartTimeout, err = getEnvDuration("LOGIN_BROWSER_START_TIMEOUT", 90*time.Second); err != nil {
 		return c, err
+	}
+	if c.LoginBrowserWarm, err = getEnvInt("LOGIN_BROWSER_WARM", 0); err != nil {
+		return c, err
+	}
+	if c.LoginBrowserWarm < 0 || c.LoginBrowserWarm > 1 {
+		return c, fmt.Errorf("LOGIN_BROWSER_WARM harus 0 atau 1")
 	}
 	if c.LoginBrowserMax < 1 || c.LoginBrowserMemoryMB < 256 || c.LoginBrowserMinFreeMB < 0 || c.LoginBrowserStartTimeout <= 0 {
 		return c, fmt.Errorf("LOGIN_BROWSER_MAX minimal 1, LOGIN_BROWSER_MEMORY_MB minimal 256, LOGIN_BROWSER_MIN_FREE_MB tidak boleh negatif, LOGIN_BROWSER_START_TIMEOUT harus > 0")
