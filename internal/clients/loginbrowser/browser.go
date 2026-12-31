@@ -27,6 +27,10 @@ const (
 	vncPort    = 6090            // websockify untuk noVNC
 )
 
+// cdpCallTimeout: batas satu perintah DevTools. Chromium yang baru menyala di
+// VPS kecil bisa diam puluhan detik saat membuka halaman pertama.
+const cdpCallTimeout = 45 * time.Second
+
 // ErrBrowserDown berarti container browser login tidak berjalan.
 var ErrBrowserDown = errors.New("browser login belum berjalan: jalankan service login-browser (docker compose up -d login-browser)")
 
@@ -139,7 +143,7 @@ func (b *Browser) call(ctx context.Context, method string, params, out any) erro
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, cdpCallTimeout)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
@@ -285,7 +289,7 @@ func (b *Browser) callTarget(ctx context.Context, targetID, method string, param
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, cdpCallTimeout)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
