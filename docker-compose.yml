@@ -69,8 +69,9 @@ services:
       LOGIN_BROWSER_CONTAINER_PREFIX: ${CONTAINER_PREFIX:-middleware-skill-ai}-login-
       LOGIN_BROWSER_ALLOW_HOST: middleware
       # 1 = satu browser cadangan selalu siap, jadi layar login langsung muncul
-      # (cadangan baru dinyalakan di latar). Nyalakan bila RAM/CPU VPS cukup.
-      LOGIN_BROWSER_WARM: "0"
+      # (cadangan baru dinyalakan saat tidak ada yang login). Diisi per lingkungan
+      # lewat .env yang ditulis CI: prod 1, dev 0 (kecuali saat menguji cadangan).
+      LOGIN_BROWSER_WARM: ${LOGIN_BROWSER_WARM:-0}
 
     # Hanya bisa diakses dari VPS itu sendiri (cek kesehatan saat deploy). Domain publik
     # diteruskan Nginx Proxy Manager lewat network proxy-net ke <CONTAINER_PREFIX>:4000.

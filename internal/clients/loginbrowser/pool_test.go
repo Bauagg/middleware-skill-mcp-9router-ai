@@ -213,7 +213,23 @@ func TestDockerPoolWarmSpare(t *testing.T) {
 	if b.name != spare {
 		t.Fatalf("login tidak memakai cadangan hangat: %s, mau %s", b.name, spare)
 	}
-	// cadangan baru dinyalakan di latar
+	// selama user1 login, cadangan baru belum dinyalakan (CPU dipakai layar user1)
+	p.Refill(ctx)
+	p.mu.Lock()
+	if len(p.spares) != 0 || p.warming != 0 {
+		t.Fatalf("cadangan dinyalakan saat ada yang login: spares=%d warming=%d", len(p.spares), p.warming)
+	}
+	p.mu.Unlock()
+
+	// reap tidak menyentuh cadangan maupun browser user1
+	if n, _ := p.Reap(ctx); n != 0 {
+		t.Fatalf("reap menghapus %d container yang dipakai", n)
+	}
+	p.Release(ctx, "user1", b)
+	if _, ok := f.created[spare]; ok {
+		t.Fatal("browser user1 (bekas cadangan) tidak dihapus sesudah selesai")
+	}
+	// login selesai: cadangan baru dinyalakan di latar
 	deadline := time.Now().Add(time.Second)
 	for {
 		p.mu.Lock()
@@ -225,17 +241,8 @@ func TestDockerPoolWarmSpare(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if len(p.spares) != 1 {
-		t.Fatalf("cadangan baru tidak dinyalakan: %d", len(p.spares))
-	}
-	p.mu.Unlock()
-
-	// reap tidak menyentuh cadangan maupun browser user1
-	if n, _ := p.Reap(ctx); n != 0 {
-		t.Fatalf("reap menghapus %d container yang dipakai", n)
-	}
-	p.Release(ctx, "user1", b)
-	if _, ok := f.created[spare]; ok {
-		t.Fatal("browser user1 (bekas cadangan) tidak dihapus sesudah selesai")
+		t.Fatalf("cadangan baru tidak dinyalakan sesudah login selesai: %d", len(p.spares))
 	}
 }

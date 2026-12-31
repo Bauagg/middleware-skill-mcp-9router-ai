@@ -50,6 +50,9 @@ env:
   CONTAINER_PREFIX: middleware-skill-ai-dev
   APP_PORT: "4100"
   MCP_CONTAINER_PREFIX: mcpx-dev-
+  # 1 = satu browser login cadangan selalu siap. Dev: nyala sementara untuk menguji cadangan,
+  # lalu kembali "0" supaya hanya prod yang memakai RAM untuk cadangan.
+  LOGIN_BROWSER_WARM: "1"
 
 jobs:
   # -------------------------------------------------------------------------------------------
@@ -199,6 +202,7 @@ jobs:
           CONTAINER_PREFIX: ${{ env.CONTAINER_PREFIX }}
           APP_PORT: ${{ env.APP_PORT }}
           MCP_CONTAINER_PREFIX: ${{ env.MCP_CONTAINER_PREFIX }}
+          LOGIN_BROWSER_WARM: ${{ env.LOGIN_BROWSER_WARM }}
         with:
           host: ${{ secrets.DEV_VPS_HOST }}
           username: ${{ secrets.DEV_VPS_USER }}
@@ -206,7 +210,7 @@ jobs:
           port: ${{ secrets.DEV_VPS_PORT || 22 }}
           # deploy pertama: tarik image + migrasi database bisa beberapa menit
           command_timeout: 20m
-          envs: IMAGE_TAG,GHCR_USER,GHCR_TOKEN,APP_DIR,COMPOSE_PROJECT_NAME,CONTAINER_PREFIX,APP_PORT,MCP_CONTAINER_PREFIX
+          envs: IMAGE_TAG,GHCR_USER,GHCR_TOKEN,APP_DIR,COMPOSE_PROJECT_NAME,CONTAINER_PREFIX,APP_PORT,MCP_CONTAINER_PREFIX,LOGIN_BROWSER_WARM
           script: |
             set -e
             # Semua aplikasi di VPS ini antre deploy lewat kunci yang sama dengan deploy.sh Luma: `docker image prune`
@@ -223,8 +227,8 @@ jobs:
             # Variabel compose environment ini (dibaca otomatis oleh `docker compose` di folder ini,
             # termasuk saat dijalankan manual).
             umask 077
-            printf 'COMPOSE_PROJECT_NAME=%s\nIMAGE_TAG=%s\nCONTAINER_PREFIX=%s\nAPP_PORT=%s\nMCP_CONTAINER_PREFIX=%s\nSEARXNG_SECRET=%s\n' \
-              "$COMPOSE_PROJECT_NAME" "$IMAGE_TAG" "$CONTAINER_PREFIX" "$APP_PORT" "$MCP_CONTAINER_PREFIX" "$SEARX" > .env
+            printf 'COMPOSE_PROJECT_NAME=%s\nIMAGE_TAG=%s\nCONTAINER_PREFIX=%s\nAPP_PORT=%s\nMCP_CONTAINER_PREFIX=%s\nSEARXNG_SECRET=%s\nLOGIN_BROWSER_WARM=%s\n' \
+              "$COMPOSE_PROJECT_NAME" "$IMAGE_TAG" "$CONTAINER_PREFIX" "$APP_PORT" "$MCP_CONTAINER_PREFIX" "$SEARX" "${LOGIN_BROWSER_WARM:-0}" > .env
             chmod 600 .env.docker
             for net in proxy-net data-net; do docker network inspect "$net" >/dev/null 2>&1 || docker network create "$net"; done
             echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
