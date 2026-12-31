@@ -18,6 +18,7 @@ type fakeDocker struct {
 	created map[string]clients.ContainerSpec // nama -> spec
 	extra   []clients.ContainerInfo          // container lain di daftar (sisa restart)
 	removed []string
+	starts  int
 }
 
 func newFake() *fakeDocker { return &fakeDocker{created: map[string]clients.ContainerSpec{}} }
@@ -28,8 +29,13 @@ func (f *fakeDocker) Create(_ context.Context, s clients.ContainerSpec) (string,
 	f.created[s.Name] = s
 	return s.Name, nil
 }
-func (f *fakeDocker) Start(context.Context, string) error { return nil }
-func (f *fakeDocker) Ping(context.Context) error          { return nil }
+func (f *fakeDocker) Start(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.starts++
+	return nil
+}
+func (f *fakeDocker) Ping(context.Context) error { return nil }
 func (f *fakeDocker) Remove(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -297,5 +303,25 @@ func TestDockerPoolWaitsForWarmingSpare(t *testing.T) {
 	}
 	if b == nil || !strings.Contains(b.name, "warm-") {
 		t.Fatalf("login tidak memakai cadangan yang baru siap: %+v", b)
+	}
+}
+
+func TestDockerPoolRefillBacksOffAfterFailure(t *testing.T) {
+	f := newFake()
+	p := newTestPool(f, 3, writeMem(t, 900))
+	p.opt.Warm = 1
+	p.opt.StartTimeout = 50 * time.Millisecond
+	p.ready = func(context.Context, *Browser) bool { return false } // tidak pernah siap
+	ctx := context.Background()
+
+	p.Refill(ctx)
+	f.mu.Lock()
+	first := f.starts
+	f.mu.Unlock()
+	p.Refill(ctx) // langsung lagi: harus menunggu jeda
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if first != 1 || f.starts != 1 {
+		t.Fatalf("cadangan yang gagal dicoba lagi tanpa jeda: %d lalu %d percobaan", first, f.starts)
 	}
 }

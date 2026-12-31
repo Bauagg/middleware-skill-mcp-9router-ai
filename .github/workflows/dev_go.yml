@@ -50,9 +50,9 @@ env:
   CONTAINER_PREFIX: middleware-skill-ai-dev
   APP_PORT: "4100"
   MCP_CONTAINER_PREFIX: mcpx-dev-
-  # 1 = satu browser login cadangan selalu siap. Dev: nyala sementara untuk menguji cadangan,
-  # lalu kembali "0" supaya hanya prod yang memakai RAM untuk cadangan.
-  LOGIN_BROWSER_WARM: "1"
+  # 1 = satu browser login cadangan selalu siap. Dev "0": hanya prod yang memakai RAM/CPU untuk
+  # cadangan (VPS kecil macet bila dev dan prod sama-sama menyalakan Chromium).
+  LOGIN_BROWSER_WARM: "0"
 
 jobs:
   # -------------------------------------------------------------------------------------------
